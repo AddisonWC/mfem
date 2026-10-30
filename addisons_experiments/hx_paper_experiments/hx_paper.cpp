@@ -10,8 +10,9 @@
 // Pi:  canonical stress interpolant of continuous P_k symmetric tensors S_h.
 // L_S: unweighted H1 form on S_h, (z, z) + (grad z, grad z), Frobenius.
 // J:   Airy map from the potential space Q_h (HCT for JM, Argyris otherwise).
-// L_Q: (A airy phi, airy psi), the system form restricted to airy(Q_h). Its
-//      affine kernel is removed by a point gauge at vertex 0.
+// L_Q: the full H^2 norm (A airy phi, airy psi) + c [(phi, psi) +
+//      (grad phi, grad psi)] with c = tr(A)/3, so L_Q = tau ||.||_{H^2}^2 for
+//      A = tau I. It is nonsingular, so no gauge is needed.
 // L_S^{-1}, L_Q^{-1}: UMFPACK on the finest mesh, or one V-cycle with
 //      rediscretized level operators, n forward Gauss--Seidel sweeps going
 //      down, n backward sweeps going up, and UMFPACK on the input mesh.
@@ -43,6 +44,20 @@ void Mandel(const DenseTensor &shape, int i, real_t v[3])
    v[0] = shape(0,0,i); v[1] = shape(1,1,i); v[2] = M_SQRT2*shape(0,1,i);
 }
 
+/// A rule of the given order, applied to each Alfeld subtriangle for macro
+/// elements. @a split owns the split rule when one is made.
+const IntegrationRule *ElementRule(const FiniteElement &el, int order,
+                                   unique_ptr<IntegrationRule> &split)
+{
+   const IntegrationRule &base = IntRules.Get(el.GetGeomType(), order);
+   if (el.GetIntegrationPartition() != FiniteElement::IntegrationPartition::ALFELD)
+   {
+      return &base;
+   }
+   split.reset(base.ApplyToTriangleAlfeldSplit());
+   return split.get();
+}
+
 /// (A sigma, tau) for a constant compliance matrix A in Mandel coordinates.
 class ComplianceMassIntegrator : public BilinearFormIntegrator
 {
@@ -57,15 +72,8 @@ public:
       DenseMatrix V(3, dof), AV(3, dof);
       elmat.SetSize(dof);
       elmat = 0.0;
-      const IntegrationRule &base = IntRules.Get(el.GetGeomType(),
-                                                 T.OrderW() + 2*el.GetOrder());
       unique_ptr<IntegrationRule> split;
-      const IntegrationRule *ir = &base;
-      if (el.GetIntegrationPartition() == FiniteElement::IntegrationPartition::ALFELD)
-      {
-         split.reset(base.ApplyToTriangleAlfeldSplit());
-         ir = split.get();
-      }
+      const IntegrationRule *ir = ElementRule(el, T.OrderW() + 2*el.GetOrder(), split);
       for (int q = 0; q < ir->GetNPoints(); q++)
       {
          const IntegrationPoint &ip = ir->IntPoint(q);
@@ -79,8 +87,8 @@ public:
 };
 
 /** (A airy phi, airy psi) with airy(phi) = [phi_yy, -phi_xy; -phi_xy, phi_xx].
-    Since div airy = 0, this is the system form on Airy stresses. Assembling it
-    from Hessians avoids forming J^T M_A J on every multigrid level. */
+    Since div airy = 0, this is the system form on Airy stresses: the H^2
+    seminorm part of L_Q, and J^T M_A J (checked by -check). */
 class ComplianceAiryIntegrator : public BilinearFormIntegrator
 {
    const DenseMatrix &A;
@@ -93,15 +101,9 @@ public:
       DenseMatrix hessian(dof, 3), V(3, dof), AV(3, dof);
       elmat.SetSize(dof);
       elmat = 0.0;
-      const IntegrationRule &base = IntRules.Get(el.GetGeomType(),
-                                                 2*el.GetOrder() - 4 + T.OrderW());
       unique_ptr<IntegrationRule> split;
-      const IntegrationRule *ir = &base;
-      if (el.GetIntegrationPartition() == FiniteElement::IntegrationPartition::ALFELD)
-      {
-         split.reset(base.ApplyToTriangleAlfeldSplit());
-         ir = split.get();
-      }
+      const IntegrationRule *ir = ElementRule(el, 2*el.GetOrder() - 4 + T.OrderW(),
+                                              split);
       for (int q = 0; q < ir->GetNPoints(); q++)
       {
          const IntegrationPoint &ip = ir->IntPoint(q);
@@ -114,6 +116,44 @@ public:
          }
          Mult(A, V, AV);
          AddMult_a_AtB(ip.weight*T.Weight(), V, AV, elmat);
+      }
+   }
+};
+
+/** The full H^2 norm on the potential space,
+    (A airy phi, airy psi) + c [(phi, psi) + (grad phi, grad psi)],
+    with c = tr(A)/3, so that it is tau ||.||_{H^2}^2 for A = tau I. Each term
+    uses the lowest quadrature order that is exact on affine meshes. */
+class ComplianceH2Integrator : public BilinearFormIntegrator
+{
+   ComplianceAiryIntegrator airy;
+   const real_t c;
+public:
+   explicit ComplianceH2Integrator(const DenseMatrix &a)
+      : airy(a), c(a.Trace()/3) { }
+   void AssembleElementMatrix(const FiniteElement &el, ElementTransformation &T,
+                              DenseMatrix &elmat) override
+   {
+      airy.AssembleElementMatrix(el, T, elmat);
+      const int dof = el.GetDof();
+      Vector shape(dof);
+      DenseMatrix dshape(dof, 2);
+      unique_ptr<IntegrationRule> split;
+      const IntegrationRule *ir = ElementRule(el, 2*el.GetOrder() + T.OrderW(), split);
+      for (int q = 0; q < ir->GetNPoints(); q++)
+      {
+         const IntegrationPoint &ip = ir->IntPoint(q);
+         T.SetIntPoint(&ip);
+         el.CalcPhysShape(T, shape);
+         AddMult_a_VVt(c*ip.weight*T.Weight(), shape, elmat);
+      }
+      ir = ElementRule(el, 2*el.GetOrder() - 2 + T.OrderW(), split);
+      for (int q = 0; q < ir->GetNPoints(); q++)
+      {
+         const IntegrationPoint &ip = ir->IntPoint(q);
+         T.SetIntPoint(&ip);
+         el.CalcPhysDShape(T, dshape);
+         AddMult_a_AAt(c*ip.weight*T.Weight(), dshape, elmat);
       }
    }
 };
@@ -178,7 +218,7 @@ int CheckMesh(Mesh &mesh)
       }
    }
    MFEM_VERIFY(pending.size() == size_t(mesh.GetNE()),
-               "the mesh must be connected (the potential gauge is one vertex)");
+               "the mesh must be connected (the hole count assumes one component)");
    return 1 - (mesh.GetNV() - mesh.GetNEdges() + mesh.GetNE());
 }
 
@@ -200,33 +240,9 @@ unique_ptr<SparseMatrix> Interpolation(FiniteElementSpace &domain,
    return unique_ptr<SparseMatrix>(op.LoseMat());
 }
 
-/// Value and both first derivatives at vertex 0; these fix the affine kernel.
-Array<int> GaugeDofs(const FiniteElementSpace &potential)
-{
-   Array<int> dofs;
-   potential.GetVertexDofs(0, dofs);
-   dofs.SetSize(3);
-   for (int &d : dofs) { d = UnsignIndex(d); }
-   return dofs;
-}
-
-void EliminateGauge(SparseMatrix &L, const Array<int> &gauge)
-{
-   for (int d : gauge) { L.EliminateRowCol(d, Operator::DIAG_ONE); }
-}
-
-Vector GaugeMask(int size, const Array<int> &gauge)
-{
-   Vector mask(size);
-   mask = 1.0;
-   for (int d : gauge) { mask(d) = 0.0; }
-   return mask;
-}
-
 /** One auxiliary space on every mesh level. The space on level l is built
-    from a FiniteElementCollection on meshes[l]; operators are rediscretized.
-    With a gauge, each level operator has identity gauge rows and columns,
-    and prolongations have zero gauge rows and columns. */
+    from a FiniteElementCollection on meshes[l]; operators are rediscretized
+    and must be nonsingular. */
 class AuxiliaryInverse
 {
    vector<unique_ptr<FiniteElementSpace>> spaces;
@@ -238,7 +254,7 @@ public:
 
    AuxiliaryInverse(const vector<unique_ptr<Mesh>> &meshes,
                     const FiniteElementCollection &fec, int vdim, bool multigrid,
-                    int sweeps, const FormBuilder &build, bool gauge)
+                    int sweeps, const FormBuilder &build)
    {
       const int first = multigrid ? 0 : int(meshes.size()) - 1;
       for (size_t l = first; l < meshes.size(); l++)
@@ -247,22 +263,12 @@ public:
                                                     Ordering::byVDIM));
          FiniteElementSpace &fes = *spaces.back();
          operators.push_back(build(fes));
-         const Array<int> g = gauge ? GaugeDofs(fes) : Array<int>();
-         EliminateGauge(*operators.back(), g);
          if (spaces.size() > 1)
          {
             OperatorHandle T(Operator::MFEM_SPARSEMAT);
             fes.GetTransferOperator(*spaces[spaces.size()-2], T);
             T.SetOperatorOwner(false);
             prolongations.emplace_back(T.As<SparseMatrix>());
-            SparseMatrix &P = *prolongations.back();
-            const FiniteElementSpace &coarse = *spaces[spaces.size()-2];
-            if (gauge)
-            {
-               P.ScaleRows(GaugeMask(P.Height(), g));
-               P.ScaleColumns(GaugeMask(P.Width(),
-                                        GaugeDofs(coarse)));
-            }
             smoothers.emplace_back(new GSSmoother(*operators.back(), 1, sweeps));
          }
          else
@@ -369,14 +375,12 @@ class AdditiveHX : public Solver
    const real_t damping;
    const SparseMatrix &Pi, &J;
    const Solver &LS, &LQ;
-   const Array<int> gauge;
    mutable Vector rs, zs, rq, zq, correction;
 public:
    AdditiveHX(const Solver &smoother, real_t w, const SparseMatrix &pi,
-              const Solver &ls, const SparseMatrix &airy, const Solver &lq,
-              const Array<int> &g)
+              const Solver &ls, const SparseMatrix &airy, const Solver &lq)
       : Solver(smoother.Height()), R(smoother), damping(w), Pi(pi), J(airy),
-        LS(ls), LQ(lq), gauge(g), rs(pi.Width()), zs(pi.Width()),
+        LS(ls), LQ(lq), rs(pi.Width()), zs(pi.Width()),
         rq(airy.Width()), zq(airy.Width()), correction(height) { }
    void Mult(const Vector &x, Vector &y) const override
    {
@@ -387,7 +391,6 @@ public:
       LS.Mult(rs, zs);
       Pi.AddMult(zs, y);
       J.MultTranspose(x, rq);
-      for (int d : gauge) { rq(d) = 0.0; }
       LQ.Mult(rq, zq);
       J.AddMult(zq, y);
    }
@@ -528,7 +531,8 @@ int main(int argc, char *argv[])
    args.AddOption(&header, "-header", "--header", "-no-header", "--no-header",
                   "Print the CSV header.");
    args.AddOption(&check, "-check", "--check", "-no-check", "--no-check",
-                  "Verify the Airy form and symmetry/positivity of B; exit 3 on failure.");
+                  "Verify L_Q (Airy part and lower-order terms) and symmetry/positivity of B;"
+                  " exit 3 on failure.");
    args.ParseCheck(cerr);
 
    string stress_name, potential_name;
@@ -582,39 +586,88 @@ int main(int argc, char *argv[])
       form.AddDomainIntegrator(new VectorMassIntegrator(h1_weight));
       form.AddDomainIntegrator(new VectorDiffusionIntegrator(h1_weight));
       return Assemble(form);
-   }, false);
+   });
    AuxiliaryInverse potential(meshes, *potential_fec, 1, multigrid, sweeps,
                               [&](FiniteElementSpace &fes)
    {
       BilinearForm form(&fes);
-      form.AddDomainIntegrator(new ComplianceAiryIntegrator(A_compliance));
+      form.AddDomainIntegrator(new ComplianceH2Integrator(A_compliance));
       return Assemble(form);
-   }, true);
+   });
 
    unique_ptr<SparseMatrix> Pi(Interpolation(h1.Finest(), stress,
                                              new IdentityInterpolator));
    unique_ptr<SparseMatrix> J(Interpolation(potential.Finest(), stress,
                                             new AiryInterpolator));
-   const Array<int> gauge = GaugeDofs(potential.Finest());
 
    unique_ptr<Solver> R;
    if (smoother_name == "jacobi") { R.reset(new JacobiSmoother(*A0)); }
    else { R.reset(new StarSmoother(*A0, stress)); }
-   AdditiveHX B(*R, damping, *Pi, h1.Inverse(), *J, potential.Inverse(), gauge);
+   AdditiveHX B(*R, damping, *Pi, h1.Inverse(), *J, potential.Inverse());
 
    int failures = 0;
    if (check)
    {
-      // L_Q must equal J^T M_A J, and the Airy image must be divergence free.
-      BilinearForm mass_form(&stress), div_form(&stress), airy_form(&potential.Finest());
+      // The seminorm part of L_Q must equal J^T M_A J, and the Airy image must
+      // be divergence free.
+      FiniteElementSpace &Q = potential.Finest();
+      BilinearForm mass_form(&stress), div_form(&stress), airy_form(&Q);
       mass_form.AddDomainIntegrator(new ComplianceMassIntegrator(A_compliance));
       div_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
       airy_form.AddDomainIntegrator(new ComplianceAiryIntegrator(A_compliance));
       unique_ptr<SparseMatrix> M(Assemble(mass_form)), D(Assemble(div_form)),
-                LQ(Assemble(airy_form));
+                airy(Assemble(airy_form));
       unique_ptr<SparseMatrix> JtMJ(RAP(*J, *M, *J)), JtDJ(RAP(*J, *D, *J));
-      const double airy_error = RelativeDifference(*LQ, *JtMJ);
-      const double div_error = JtDJ->MaxNorm()/LQ->MaxNorm();
+      const double airy_error = RelativeDifference(*airy, *JtMJ);
+      const double div_error = JtDJ->MaxNorm()/airy->MaxNorm();
+      // The lower-order part of L_Q on phi = 1, x - x0, y - y0 (x0 = vertex
+      // 0), which span the kernel of the seminorm. The first three DOFs of a
+      // vertex are the value and gradient there, so fixing them in the
+      // seminorm system recovers each function's coefficients. That solve is
+      // ill conditioned, so this check is only accurate to ~1e-8 for r <= 2.
+      Array<int> fixed_dofs;
+      Q.GetVertexDofs(0, fixed_dofs);
+      fixed_dofs.SetSize(3);
+      SparseMatrix fixed(*airy);
+      for (int &d : fixed_dofs)
+      {
+         d = UnsignIndex(d);
+         fixed.EliminateRowCol(d, Operator::DIAG_ONE);
+      }
+      UMFPackSolver fixed_inverse(fixed);
+      const real_t *x0 = mesh.GetVertex(0);
+      real_t moments[3] = {0.0, 0.0, 0.0}; // |Omega|, int (x-x0)^2, int (y-y0)^2
+      const IntegrationRule &quadratic = IntRules.Get(Geometry::TRIANGLE, 2);
+      for (int e = 0; e < mesh.GetNE(); e++)
+      {
+         ElementTransformation &T = *mesh.GetElementTransformation(e);
+         for (int q = 0; q < quadratic.GetNPoints(); q++)
+         {
+            const IntegrationPoint &ip = quadratic.IntPoint(q);
+            T.SetIntPoint(&ip);
+            Vector X;
+            T.Transform(ip, X);
+            const real_t w = ip.weight*T.Weight();
+            moments[0] += w;
+            for (int d = 0; d < 2; d++) { moments[d+1] += w*(X(d) - x0[d])*(X(d) - x0[d]); }
+         }
+      }
+      double lower_error = 0.0;
+      const SparseMatrix &LQ = potential.FinestOperator();
+      for (int j = 0; j < 3; j++)
+      {
+         Vector phi(Q.GetVSize()), r(phi.Size()), v(phi.Size());
+         phi = 0.0;
+         phi(fixed_dofs[j]) = 1.0;
+         airy->Mult(phi, r);
+         for (int d : fixed_dofs) { r(d) = 0.0; }
+         fixed_inverse.Mult(r, v);
+         phi -= v;
+         // c (||phi||^2 + ||grad phi||^2); the seminorm vanishes on affines.
+         const real_t exact = A_compliance.Trace()/3*(moments[j] + (j ? moments[0] : 0.0));
+         LQ.Mult(phi, r);
+         lower_error = std::max(lower_error, std::abs(double(phi*r) - exact)/exact);
+      }
       // B must be symmetric and positive for PCG and Lanczos.
       const Vector x = RandomVector(A->Height(), seed+1),
                    y = RandomVector(A->Height(), seed+2);
@@ -622,8 +675,10 @@ int main(int argc, char *argv[])
       B.Mult(x, Bx); B.Mult(y, By);
       const double asymmetry = std::abs((y*Bx) - (x*By))/(Bx.Norml2()*y.Norml2());
       cerr << "check: airy form " << airy_error << ", div of airy " << div_error
+           << ", H^2 lower-order terms " << lower_error
            << ", asymmetry of B " << asymmetry << ", x^T B x " << (x*Bx) << '\n';
-      if (airy_error > 1e-10 || div_error > 1e-10 || asymmetry > 1e-10 || x*Bx <= 0)
+      if (airy_error > 1e-10 || div_error > 1e-10 || lower_error > 1e-6 ||
+          asymmetry > 1e-10 || x*Bx <= 0)
       {
          cerr << "check failed\n";
          failures++;

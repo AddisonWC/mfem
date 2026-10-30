@@ -21,13 +21,18 @@ B=\omega R+\Pi L_S^{-1}\Pi^T+J L_Q^{-1}J^T .
 | \(S_h\), \(\Pi\) | continuous \(P_k\) symmetric tensors \((xx,xy,yy)\); canonical stress interpolant |
 | \(L_S\) | **unweighted** \((z,w)+(\nabla z,\nabla w)\), Frobenius products |
 | \(Q_h\), \(J\) | HCT (JM) or Argyris (HZ, AW); Airy map, an exact inclusion |
-| \(L_Q\) | \((A\,\mathrm{airy}\,\phi,\mathrm{airy}\,\psi)\), i.e. \(J^T M_A J\); point gauge (value, gradient at vertex 0) |
+| \(L_Q\) | full \(H^2\) norm \((A\,\mathrm{airy}\,\phi,\mathrm{airy}\,\psi)+c\,[(\phi,\psi)+(\nabla\phi,\nabla\psi)]\), \(c=\operatorname{tr}(A)/3\); nonsingular, no gauge |
 
-\(\omega\) multiplies only \(R\). Because \(\operatorname{div}\circ\mathrm{airy}=0\),
-\(J L_Q^{-1}J^T\) is the exact \(a\)-orthogonal projection onto
-\(\ker\operatorname{div}\) when the domain is simply connected. On a domain
-with holes, three divergence-free modes per hole are not Airy stresses; they
-are deliberately left to the smoother. The hole count is printed to stderr.
+\(\omega\) multiplies only \(R\). For \(A=\tau I\), \(c=\tau\) and
+\(L_Q=\tau\|\cdot\|_{H^2}^2\): \(\tau\) multiplies all three terms. The first
+term is \(J^TM_AJ\), the system form on Airy stresses (since
+\(\operatorname{div}\circ\mathrm{airy}=0\)); with it alone, \(J L_Q^{-1}J^T\)
+would be the exact \(a\)-orthogonal projection onto \(\ker\operatorname{div}\)
+on a simply connected domain, but it is singular on affine potentials. The
+lower-order terms make \(L_Q\) nonsingular at the price of that exactness. On
+a domain with holes, three divergence-free modes per hole are not Airy
+stresses; they are deliberately left to the smoother. The hole count is
+printed to stderr.
 
 | `-e` | \(\Sigma_h\) | \(Q_h\) | \(P_k\subset\Sigma_h\) (so \(\Pi\) is the inclusion) for |
 |---|---|---|---|
@@ -45,16 +50,16 @@ uses one V-cycle on the hierarchy: input mesh (UMFPACK), then `-r` uniform
 refinements. Level operators are rediscretized. Smoothing is `-gs n` forward
 Gauss–Seidel sweeps going down and `n` backward sweeps going up, so the cycle is
 symmetric. Prolongation is MFEM's transfer: nested for \(S_h\), DOF
-interpolation with averaging for the non-nested HCT/Argyris spaces. The gauge
-is imposed on every level.
+interpolation with averaging for the non-nested HCT/Argyris spaces.
 
 **Compliance** (`-A`): Mandel coordinates \((\sigma_{xx},\sigma_{yy},
 \sqrt2\sigma_{xy})\), where the identity tensor is the identity matrix. Pass one
 number \(\tau\) for \(\tau I\), or nine row-major entries. Nonsymmetric or
-indefinite input is rejected.
+indefinite input is rejected. The lower-order weight in \(L_Q\) is
+\(\operatorname{tr}(A)/3\), which is \(\tau\) for \(A=\tau I\).
 
-**Meshes:** straight-sided, conforming, connected triangle meshes. All of the
-elements require affine maps.
+**Meshes:** straight-sided, conforming, connected triangle meshes (the hole
+count assumes one component). All of the elements require affine maps.
 
 ## Measurements
 
@@ -66,15 +71,18 @@ elements require affine maps.
   the last `-lwin` steps. Ritz values are inner bounds, so \(\kappa\) is a lower
   estimate. `-lmaxit 0` disables it; `-no-pcg` disables PCG.
 - **Dimensions:** full vector sizes of \(\Sigma_h\), \(S_h\) (3 components),
-  and \(Q_h\) on the finest mesh. \(Q_h\) includes the 3 gauge DOFs.
+  and \(Q_h\) on the finest mesh.
 
 Output is one CSV row (header unless `-no-header`): `element, mesh,
 refinements, ne, h_max, degree, compliance, smoother, damping, aux, gs_sweeps,
 n_sigma, n_s, n_q, pcg_tol, pcg_its, pcg_converged, lambda_min, lambda_max,
 kappa, lanczos_steps`. Disabled measurements leave empty fields.
 
-`-check` also verifies \(L_Q=J^TM_AJ\), \(J^TDJ=0\), and symmetry and positivity
-of \(B\) on random vectors, and exits with status 3 on failure.
+`-check` also verifies that the seminorm part of \(L_Q\) equals \(J^TM_AJ\),
+\(J^TDJ=0\), the lower-order terms of \(L_Q\) on \(1, x-x_0, y-y_0\) against
+exact integrals (to \(10^{-6}\): the affine coefficients come from an
+ill-conditioned point-pinned solve), and symmetry and positivity of \(B\) on
+random vectors, and exits with status 3 on failure.
 
 ## Build and run
 
