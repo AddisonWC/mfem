@@ -66,8 +66,12 @@ count assumes one component). All of the elements require affine maps.
 
 ## Measurements
 
-- **PCG:** MFEM CG to `-tol` (relative, in the \(B\)-norm of the residual),
-  standard-normal load with seed `-seed`, zero initial guess.
+- **PCG:** MFEM CG starts from zero and uses `-tol` relative to the initial
+  \(B\)-norm of the residual. We draw \(b\sim\mathcal N(0,K)\), where \(K\)
+  is the assembled stress matrix, by applying each element's Cholesky factor
+  to an independent standard Gaussian vector and assembling the resulting loads
+  (seed `-seed`). This makes the initial error isotropic in the energy inner
+  product.
 - **Lanczos:** Ritz extremes of \(BA\) in the \(A\)-inner product, with full
   reorthogonalization (stores every Lanczos vector). Stops at `-lmaxit` steps,
   on breakdown, or when \(\kappa\) changes by at most `-ltol` (relative) over

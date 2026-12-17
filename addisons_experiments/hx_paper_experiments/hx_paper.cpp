@@ -231,6 +231,47 @@ unique_ptr<SparseMatrix> Assemble(BilinearForm &form)
    return unique_ptr<SparseMatrix>(form.LoseMat());
 }
 
+/** Assemble the stress matrix and, for PCG, a Gaussian load with covariance
+    equal to that matrix. Independent element loads L_e g_e have covariance
+    L_e L_e^T = A_e, so their covariances add under the same signed assembly. */
+unique_ptr<SparseMatrix> AssembleSystem(const BilinearForm &form, Vector *rhs,
+                                        int seed)
+{
+   const FiniteElementSpace &fes = *form.FESpace();
+   unique_ptr<SparseMatrix> A(new SparseMatrix(fes.GetVSize()));
+   std::mt19937 gen(seed);
+   std::normal_distribution<double> normal;
+   if (rhs)
+   {
+      rhs->SetSize(fes.GetVSize());
+      *rhs = 0.0;
+   }
+
+   Array<int> vdofs;
+   DofTransformation doftrans;
+   DenseMatrix Ae;
+   Vector be;
+   for (int e = 0; e < fes.GetNE(); e++)
+   {
+      fes.GetElementVDofs(e, vdofs, doftrans);
+      form.ComputeElementMatrix(e, Ae);
+      doftrans.TransformDual(Ae);
+      A->AddSubMatrix(vdofs, vdofs, Ae);
+      if (!rhs) { continue; }
+
+      // Factor in place only after assembling the original element matrix.
+      const int n = Ae.Height();
+      CholeskyFactors chol(Ae.Data());
+      MFEM_VERIFY(chol.Factor(n), "Cholesky failed on stress element " << e);
+      be.SetSize(n);
+      for (int i = 0; i < n; i++) { be(i) = normal(gen); }
+      chol.LMult(n, 1, be.GetData());
+      rhs->AddElementVector(vdofs, be);
+   }
+   A->Finalize();
+   return A;
+}
+
 unique_ptr<SparseMatrix> Interpolation(FiniteElementSpace &domain,
                                        FiniteElementSpace &range,
                                        DiscreteInterpolator *interpolator)
@@ -577,7 +618,9 @@ int main(int argc, char *argv[])
    BilinearForm system_form(&stress);
    system_form.AddDomainIntegrator(new ComplianceMassIntegrator(A_compliance));
    system_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
-   unique_ptr<SparseMatrix> A(Assemble(system_form));
+   Vector b;
+   unique_ptr<SparseMatrix> A = AssembleSystem(system_form, pcg ? &b : nullptr,
+                                               seed);
 
    // Use Frobenius products for (xx, xy, yy) and scale only the H1 mass.
    DenseMatrix frobenius(3);
@@ -697,7 +740,6 @@ int main(int argc, char *argv[])
    string pcg_its, pcg_converged;
    if (pcg)
    {
-      const Vector b = RandomVector(A->Height(), seed);
       Vector x(b.Size());
       x = 0.0;
       CGSolver cg;
