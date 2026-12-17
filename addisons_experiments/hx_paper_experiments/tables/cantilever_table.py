@@ -5,10 +5,10 @@ stress space, exact auxiliary solves on the unrefined mesh.
 Usage: cantilever_table.py results.csv > cantilever_table.tex
 
 Edit the lists below to change labels, order, or formatting. The output needs
-booktabs.
+booktabs and siunitx.
 """
 import sys
-from table_common import iterations, kappa, load_runs
+from table_common import SIGMA_COLSPEC, SIGMA_HEADER, iterations, kappa, load_runs
 
 # Rows, top to bottom: (element key in the CSV, row label).
 ROWS = [
@@ -17,16 +17,16 @@ ROWS = [
     ("hz", r"Hu--Zhang"),
 ]
 # Header of the row-label column.
-ROW_HEADER = r"$\Sigma_h$"
+ROW_HEADER = r"\multicolumn{1}{c}{$\Sigma_h$}"
 # Compliance A = TAU I and refinement level used for every run in this table.
 TAU = 1.0
 REFINEMENTS = 0
 
 # Columns, left to right: (header, alignment, cell from a CSV row).
 COLUMNS = [
-    (r"iters", "r", iterations),
-    (r"$\kappa$", "r", kappa),
-    (r"$\dim\Sigma_h$", "r", lambda row: row["n_sigma"]),
+    (r"iters", "c", iterations),
+    (r"$\kappa$", "c", kappa),
+    (SIGMA_HEADER, SIGMA_COLSPEC, lambda row: row["n_sigma"]),
 ]
 
 

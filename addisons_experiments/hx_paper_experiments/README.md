@@ -138,4 +138,7 @@ Runs are cached in `output/tables/runs/<mesh>/<element>-<aux>-r<level>-tau<tau>.
 is missing or `hx_paper` is rebuilt, so delete the matching runs (or
 `make clean`) after changing settings in the Makefile. Each table gets
 `output/tables/<table>/`: `results.csv`, `<table>.tex` (a tabular needing
-booktabs, multirow, graphicx), and `<table>_preview.pdf`.
+booktabs, multirow, graphicx, and siunitx), and `<table>_preview.pdf`.
+The paper uses `element_table.tex` as `multigrid_table.tex` and
+`cantilever_table.tex` as `topopt_table.tex`. The name `tau_table.tex` is the
+same in both places.

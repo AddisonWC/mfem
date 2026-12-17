@@ -4,6 +4,10 @@ import math
 import sys
 
 
+SIGMA_HEADER = r"{$\dim\Sigma_h$}"
+SIGMA_COLSPEC = "S[table-format=6.0, group-separator={,}, group-minimum-digits=4]"
+
+
 def load_runs(path):
     """Rows of results.csv keyed by (element, aux, refinements, tau)."""
     with open(path, newline="") as f:
@@ -35,19 +39,20 @@ def ratio(row, numerator):
     return f"{int(row[numerator]) / int(row['n_sigma']):.2f}"
 
 
-def stacked_tabular(colspec, header_lines, subtables, rotate_labels):
+def stacked_tabular(colspec, header_lines, subtables, rotate_labels, padding=""):
     """A tabular of vertically stacked sub-tables, each labeled on the left.
 
-    subtables: list of (label, rows), rows being lists of cell strings."""
+    subtables: list of (label, rows), rows being lists of cell strings.
+    padding: optional LaTeX spacing above and below each block of rows."""
     lines = [r"\begin{tabular}{l" + colspec + "}", r"\toprule"] + header_lines
-    for label, rows in subtables:
-        lines.append(r"\midrule")
+    for index, (label, rows) in enumerate(subtables):
+        lines.append((padding if index else "") + r"\midrule" + padding)
         if rotate_labels:
             label = r"\rotatebox[origin=c]{90}{" + label + "}"
         for i, cells in enumerate(rows):
             first = rf"\multirow{{{len(rows)}}}{{*}}{{{label}}}" if i == 0 else ""
             lines.append(first + " & " + " & ".join(cells) + r" \\")
-    lines += [r"\bottomrule", r"\end{tabular}"]
+    lines += [padding + r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
 

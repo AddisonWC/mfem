@@ -95,8 +95,8 @@ $(OUT)/%.tex: $(OUT)/$$(dir $$*)results.csv $(TABLES_DIR)/$$(notdir $$*).py \
 	python3 $(TABLES_DIR)/$(notdir $*).py $< > $@
 
 $(OUT)/%_preview.pdf: $(OUT)/%.tex
-	printf '%s\n' '\documentclass[border=6pt]{standalone}' \
-	  '\usepackage{amsmath,booktabs,multirow,graphicx}' \
+	printf '%s\n' '\documentclass[12pt,border=6pt]{standalone}' \
+	  '\usepackage{amsmath,booktabs,multirow,graphicx,siunitx}' \
 	  '\begin{document}' '\input{$(notdir $<)}' '\end{document}' \
 	  > $(OUT)/$*_preview.tex
 	cd $(dir $<) && pdflatex -interaction=nonstopmode -halt-on-error \

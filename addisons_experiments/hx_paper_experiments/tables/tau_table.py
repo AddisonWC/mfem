@@ -33,8 +33,8 @@ TAUS = [
 ]
 # Sub-columns within each group: (header, alignment, cell from a CSV row).
 SUBCOLUMNS = [
-    (r"$\kappa$", "r", kappa),
-    (r"iters", "r", iterations),
+    (r"$\kappa$", "c", kappa),
+    (r"iters", "c", iterations),
 ]
 
 
@@ -50,16 +50,15 @@ def main(path):
         subtables.append((label, rows))
 
     width = len(SUBCOLUMNS)
-    groups, rules = [], []
+    groups = []
     for i, (_, header) in enumerate(TAUS):
-        first = 3 + i*width  # columns: label, nx, then the groups
-        groups.append(rf"\multicolumn{{{width}}}{{c}}{{{header}}}")
-        rules.append(rf"\cmidrule(lr){{{first}-{first + width - 1}}}")
+        align = "c|" if i + 1 < len(TAUS) else "c"
+        groups.append(rf"\multicolumn{{{width}}}{{{align}}}{{{header}}}")
     header = [" & & " + " & ".join(groups) + r" \\",
-              " ".join(rules),
               " & " + NX_COLUMN[0] + " & " +
               " & ".join(c[0] for _ in TAUS for c in SUBCOLUMNS) + r" \\"]
-    colspec = NX_COLUMN[1] + "".join(c[1] for _ in TAUS for c in SUBCOLUMNS)
+    group_spec = "".join(c[1] for c in SUBCOLUMNS)
+    colspec = NX_COLUMN[1] + ("|" + group_spec) * len(TAUS)
     print(stacked_tabular(colspec, header, subtables, ROTATE_SUBTABLE_LABELS))
 
 

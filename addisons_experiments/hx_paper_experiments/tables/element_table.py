@@ -3,12 +3,12 @@
 
 Usage: element_table.py results.csv > element_table.tex
 
-Edit SUBTABLES and COLUMNS below to change labels, order, or formatting.
-The output needs booktabs, multirow, and (for rotated labels) graphicx.
+Edit SUBTABLES, GROUP_HEADER and COLUMNS to change labels, order, or formatting.
+The output needs booktabs, siunitx, multirow, and (for rotated labels) graphicx.
 """
 import sys
-from table_common import iterations, kappa, levels, load_runs, nx, ratio, \
-    stacked_tabular
+from table_common import (SIGMA_COLSPEC, SIGMA_HEADER, iterations, kappa, levels,
+                          load_runs, nx, ratio, stacked_tabular)
 
 # Sub-tables, top to bottom: (element key in the CSV, label to the left).
 SUBTABLES = [
@@ -21,17 +21,19 @@ ROTATE_SUBTABLE_LABELS = True
 # Compliance A = TAU I used for every run in this table.
 TAU = 1.0
 
+GROUP_HEADER = (r"& & \multicolumn{2}{c|}{exact inverse} & "
+                r"\multicolumn{2}{c|}{multigrid}\\")
 # Columns, left to right: (header, alignment, cell). Each cell function gets
 # the exact-solve and multigrid CSV rows (dicts of strings) for one level.
 COLUMNS = [
-    (r"$n_x$", "r", lambda exact, gmg: nx(exact)),
-    (r"$\kappa$ exact", "r", lambda exact, gmg: kappa(exact)),
-    (r"iters exact", "r", lambda exact, gmg: iterations(exact)),
-    (r"$\kappa$ MG", "r", lambda exact, gmg: kappa(gmg)),
-    (r"iters MG", "r", lambda exact, gmg: iterations(gmg)),
-    (r"$\dim\Sigma_h$", "r", lambda exact, gmg: exact["n_sigma"]),
-    (r"$\dim S_h/\dim\Sigma_h$", "r", lambda exact, gmg: ratio(exact, "n_s")),
-    (r"$\dim Q_h/\dim\Sigma_h$", "r", lambda exact, gmg: ratio(exact, "n_q")),
+    (r"$n_x$", "r|", lambda exact, gmg: nx(exact)),
+    (r"$\kappa$", "c", lambda exact, gmg: kappa(exact)),
+    (r"iters", "c|", lambda exact, gmg: iterations(exact)),
+    (r"$\kappa$", "c", lambda exact, gmg: kappa(gmg)),
+    (r"iters", "c|", lambda exact, gmg: iterations(gmg)),
+    (SIGMA_HEADER, SIGMA_COLSPEC, lambda exact, gmg: exact["n_sigma"]),
+    (r"$\dim S_h/\dim\Sigma_h$", "c", lambda exact, gmg: ratio(exact, "n_s")),
+    (r"$\dim Q_h/\dim\Sigma_h$", "c", lambda exact, gmg: ratio(exact, "n_q")),
 ]
 
 
@@ -48,9 +50,9 @@ def main(path):
                     sys.exit(f"{element} level {level}: {key} differs between runs")
             rows.append([cell(exact, gmg) for _, _, cell in COLUMNS])
         subtables.append((label, rows))
-    header = [" & " + " & ".join(c[0] for c in COLUMNS) + r" \\"]
+    header = [GROUP_HEADER, " & " + " & ".join(c[0] for c in COLUMNS) + r" \\"]
     print(stacked_tabular("".join(c[1] for c in COLUMNS), header, subtables,
-                          ROTATE_SUBTABLE_LABELS))
+                          ROTATE_SUBTABLE_LABELS, padding=r"\addlinespace[3pt]"))
 
 
 if __name__ == "__main__":
