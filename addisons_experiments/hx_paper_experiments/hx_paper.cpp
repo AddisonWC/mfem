@@ -5,10 +5,9 @@
 //
 //   B = w R + Pi L_S^{-1} Pi^T + J L_Q^{-1} J^T
 //
-// R:   Jacobi or vertex-star patch smoother of the unweighted operator
-//      (sigma, tau) + (div sigma, div tau).
+// R:   Jacobi or vertex-star patches of the assembled system matrix.
 // Pi:  canonical stress interpolant of continuous P_k symmetric tensors S_h.
-// L_S: unweighted H1 form on S_h, (z, z) + (grad z, grad z), Frobenius.
+// L_S: H1 form on S_h, c (z, z) + (grad z, grad z), c = tr(A)/3.
 // J:   Airy map from the potential space Q_h (HCT for JM, Argyris otherwise).
 // L_Q: the full H^2 norm (A airy phi, airy psi) + c [(phi, psi) +
 //      (grad phi, grad psi)] with c = tr(A)/3, so L_Q = tau ||.||_{H^2}^2 for
@@ -73,7 +72,8 @@ public:
       elmat.SetSize(dof);
       elmat = 0.0;
       unique_ptr<IntegrationRule> split;
-      const IntegrationRule *ir = ElementRule(el, T.OrderW() + 2*el.GetOrder(), split);
+      const IntegrationRule *ir = ElementRule(el, T.OrderW() + 2*el.GetOrder(),
+                                              split);
       for (int q = 0; q < ir->GetNPoints(); q++)
       {
          const IntegrationPoint &ip = ir->IntPoint(q);
@@ -139,7 +139,8 @@ public:
       Vector shape(dof);
       DenseMatrix dshape(dof, 2);
       unique_ptr<IntegrationRule> split;
-      const IntegrationRule *ir = ElementRule(el, 2*el.GetOrder() + T.OrderW(), split);
+      const IntegrationRule *ir = ElementRule(el, 2*el.GetOrder() + T.OrderW(),
+                                              split);
       for (int q = 0; q < ir->GetNPoints(); q++)
       {
          const IntegrationPoint &ip = ir->IntPoint(q);
@@ -198,7 +199,8 @@ int CheckMesh(Mesh &mesh)
                "the mesh must be planar and two-dimensional");
    MFEM_VERIFY(!mesh.Nonconforming() && !mesh.NURBSext,
                "the mesh must be conforming and not NURBS");
-   MFEM_VERIFY(!mesh.GetNodes() || mesh.GetNodes()->FESpace()->GetMaxElementOrder() == 1,
+   MFEM_VERIFY(!mesh.GetNodes() ||
+               mesh.GetNodes()->FESpace()->GetMaxElementOrder() == 1,
                "the mesh must have straight (affine) elements");
    for (int e = 0; e < mesh.GetNE(); e++)
    {
@@ -287,7 +289,8 @@ public:
          owned_ops.Append(false); owned_smoothers.Append(false);
       }
       for (auto &p : prolongations) { P.Append(p.get()); owned_P.Append(false); }
-      inverse.reset(new Multigrid(ops, levels, P, owned_ops, owned_smoothers, owned_P));
+      inverse.reset(new Multigrid(ops, levels, P, owned_ops, owned_smoothers,
+                                  owned_P));
    }
 
    FiniteElementSpace &Finest() { return *spaces.back(); }
@@ -295,15 +298,15 @@ public:
    const Solver &Inverse() const { return *inverse; }
 };
 
-/// Exact inverses of the unweighted operator on every vertex star.
+/// Exact inverses of the system matrix restricted to each vertex star.
 class StarSmoother : public Solver
 {
    vector<Array<int>> stars;
    vector<DenseMatrix> inverses;
    mutable Vector rhs, sol;
 public:
-   StarSmoother(const SparseMatrix &A0, FiniteElementSpace &fes)
-      : Solver(A0.Height())
+   StarSmoother(const SparseMatrix &A, FiniteElementSpace &fes)
+      : Solver(A.Height())
    {
       Mesh &mesh = *fes.GetMesh();
       Table *v2e = mesh.GetVertexToElementTable();
@@ -334,7 +337,7 @@ public:
             }
          }
          DenseMatrix local(star.Size());
-         A0.GetSubMatrix(star, star, local);
+         A.GetSubMatrix(star, star, local);
          inverses.emplace_back();
          DenseMatrixInverse(local, true).GetInverseMatrix(inverses.back());
          stars.push_back(star);
@@ -359,8 +362,8 @@ class JacobiSmoother : public Solver
 {
    Vector diagonal;
 public:
-   explicit JacobiSmoother(const SparseMatrix &A0) : Solver(A0.Height())
-   { A0.GetDiag(diagonal); }
+   explicit JacobiSmoother(const SparseMatrix &A) : Solver(A.Height())
+   { A.GetDiag(diagonal); }
    void Mult(const Vector &x, Vector &y) const override
    {
       y.SetSize(x.Size());
@@ -421,7 +424,8 @@ int CountBelow(const vector<double> &a, const vector<double> &b, double x)
 }
 
 /// The k-th smallest eigenvalue (k = 1..m) by Sturm bisection.
-double TridiagonalEigenvalue(const vector<double> &a, const vector<double> &b, int k)
+double TridiagonalEigenvalue(const vector<double> &a, const vector<double> &b,
+                             int k)
 {
    double lo = a[0], hi = a[0];
    for (size_t i = 0; i < a.size(); i++)
@@ -430,10 +434,12 @@ double TridiagonalEigenvalue(const vector<double> &a, const vector<double> &b, i
                        (i+1 < a.size() ? std::abs(b[i]) : 0.0);
       lo = std::min(lo, a[i] - r); hi = std::max(hi, a[i] + r);
    }
-   for (int it = 0; it < 200 && hi - lo > 1e-15*std::max(std::abs(lo), std::abs(hi)); it++)
+   for (int it = 0; it < 200 &&
+        hi - lo > 1e-15*std::max(std::abs(lo), std::abs(hi)); it++)
    {
       const double mid = 0.5*(lo + hi);
-      if (CountBelow(a, b, mid) >= k) { hi = mid; } else { lo = mid; }
+      if (CountBelow(a, b, mid) >= k) { hi = mid; }
+      else { lo = mid; }
    }
    return 0.5*(lo + hi);
 }
@@ -527,7 +533,8 @@ int main(int argc, char *argv[])
                   "window (0: run to the step limit).");
    args.AddOption(&lanczos_window, "-lwin", "--lanczos-window",
                   "Lanczos steps over which kappa must settle.");
-   args.AddOption(&seed, "-seed", "--seed", "Seed for the load and Lanczos start.");
+   args.AddOption(&seed, "-seed", "--seed",
+                  "Seed for the load and Lanczos start.");
    args.AddOption(&header, "-header", "--header", "-no-header", "--no-header",
                   "Print the CSV header.");
    args.AddOption(&check, "-check", "--check", "-no-check", "--no-check",
@@ -546,6 +553,7 @@ int main(int argc, char *argv[])
    MFEM_VERIFY(aux == "exact" || aux == "gmg", "-aux is exact or gmg");
    MFEM_VERIFY(degree >= 1 && refinements >= 0 && sweeps >= 1, "invalid option");
    const DenseMatrix A_compliance = ParseCompliance(compliance);
+   const real_t c = A_compliance.Trace()/3;
    const bool multigrid = aux == "gmg";
 
    vector<unique_ptr<Mesh>> meshes;
@@ -566,25 +574,24 @@ int main(int argc, char *argv[])
    H1_FECollection h1_fec(degree, 2);
    FiniteElementSpace stress(&mesh, stress_fec.get());
 
-   // System (weighted) and smoother (unweighted) operators.
-   BilinearForm system_form(&stress), unweighted_form(&stress);
+   BilinearForm system_form(&stress);
    system_form.AddDomainIntegrator(new ComplianceMassIntegrator(A_compliance));
    system_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
-   unweighted_form.AddDomainIntegrator(new MatrixFEMassIntegrator);
-   unweighted_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
-   unique_ptr<SparseMatrix> A(Assemble(system_form)), A0(Assemble(unweighted_form));
+   unique_ptr<SparseMatrix> A(Assemble(system_form));
 
-   // The H1 weight makes (xx, xy, yy) coefficients give Frobenius products.
+   // Use Frobenius products for (xx, xy, yy) and scale only the H1 mass.
    DenseMatrix frobenius(3);
    frobenius = 0.0;
    frobenius(0,0) = frobenius(2,2) = 1.0; frobenius(1,1) = 2.0;
-   MatrixConstantCoefficient h1_weight(frobenius);
+   MatrixConstantCoefficient h1_diffusion(frobenius);
+   frobenius *= c;
+   MatrixConstantCoefficient h1_mass(frobenius);
    AuxiliaryInverse h1(meshes, h1_fec, 3, multigrid, sweeps,
                        [&](FiniteElementSpace &fes)
    {
       BilinearForm form(&fes);
-      form.AddDomainIntegrator(new VectorMassIntegrator(h1_weight));
-      form.AddDomainIntegrator(new VectorDiffusionIntegrator(h1_weight));
+      form.AddDomainIntegrator(new VectorMassIntegrator(h1_mass));
+      form.AddDomainIntegrator(new VectorDiffusionIntegrator(h1_diffusion));
       return Assemble(form);
    });
    AuxiliaryInverse potential(meshes, *potential_fec, 1, multigrid, sweeps,
@@ -601,8 +608,8 @@ int main(int argc, char *argv[])
                                             new AiryInterpolator));
 
    unique_ptr<Solver> R;
-   if (smoother_name == "jacobi") { R.reset(new JacobiSmoother(*A0)); }
-   else { R.reset(new StarSmoother(*A0, stress)); }
+   if (smoother_name == "jacobi") { R.reset(new JacobiSmoother(*A)); }
+   else { R.reset(new StarSmoother(*A, stress)); }
    AdditiveHX B(*R, damping, *Pi, h1.Inverse(), *J, potential.Inverse());
 
    int failures = 0;
@@ -616,10 +623,12 @@ int main(int argc, char *argv[])
       div_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
       airy_form.AddDomainIntegrator(new ComplianceAiryIntegrator(A_compliance));
       unique_ptr<SparseMatrix> M(Assemble(mass_form)), D(Assemble(div_form)),
-                airy(Assemble(airy_form));
+                 airy(Assemble(airy_form));
       unique_ptr<SparseMatrix> JtMJ(RAP(*J, *M, *J)), JtDJ(RAP(*J, *D, *J));
       const double airy_error = RelativeDifference(*airy, *JtMJ);
-      const double div_error = JtDJ->MaxNorm()/airy->MaxNorm();
+      // J^T D J is independent of the compliance. Normalize by the Airy
+      // energy for A/c so that scaling A cannot change this check.
+      const double div_error = JtDJ->MaxNorm()/(airy->MaxNorm()/c);
       // The lower-order part of L_Q on phi = 1, x - x0, y - y0 (x0 = vertex
       // 0), which span the kernel of the seminorm. The first three DOFs of a
       // vertex are the value and gradient there, so fixing them in the
@@ -664,7 +673,7 @@ int main(int argc, char *argv[])
          fixed_inverse.Mult(r, v);
          phi -= v;
          // c (||phi||^2 + ||grad phi||^2); the seminorm vanishes on affines.
-         const real_t exact = A_compliance.Trace()/3*(moments[j] + (j ? moments[0] : 0.0));
+         const real_t exact = c*(moments[j] + (j ? moments[0] : 0.0));
          LQ.Mult(phi, r);
          lower_error = std::max(lower_error, std::abs(double(phi*r) - exact)/exact);
       }
@@ -705,7 +714,8 @@ int main(int argc, char *argv[])
    ostringstream spectrum;
    if (lanczos_max > 0)
    {
-      const Spectrum s = Lanczos(*A, B, lanczos_max, lanczos_tol, lanczos_window, seed);
+      const Spectrum s = Lanczos(*A, B, lanczos_max, lanczos_tol, lanczos_window,
+                                 seed);
       spectrum.precision(8);
       spectrum << s.lo << ',' << s.hi << ',' << s.hi/s.lo << ',' << s.steps;
    }

@@ -7,9 +7,9 @@ lowest-order symmetric H(div) stress spaces. It uses only the MFEM library
 
 ## Problem and preconditioner
 
-The operator is \(a(\sigma,\tau)=(A\sigma,\tau)+(\operatorname{div}\sigma,
-\operatorname{div}\tau)\) on all of \(\Sigma_h\) (no boundary conditions), with
-a constant compliance \(A\). The preconditioner is
+The operator is \(a(\sigma,\eta)=(A\sigma,\eta)+(\operatorname{div}\sigma,
+\operatorname{div}\eta)\) on all of \(\Sigma_h\) (no boundary conditions), with
+a constant compliance \(A\). With \(c=\operatorname{tr}(A)/3\), the preconditioner is
 
 \[
 B=\omega R+\Pi L_S^{-1}\Pi^T+J L_Q^{-1}J^T .
@@ -17,14 +17,16 @@ B=\omega R+\Pi L_S^{-1}\Pi^T+J L_Q^{-1}J^T .
 
 | Term | Definition |
 |---|---|
-| \(R\) | Jacobi, or exact solves on vertex stars (`macro`), of the **unweighted** \((\sigma,\tau)+(\operatorname{div}\sigma,\operatorname{div}\tau)\) |
+| \(R\) | Jacobi or exact solves on vertex stars (`macro`) using the assembled system matrix for \(a\) |
 | \(S_h\), \(\Pi\) | continuous \(P_k\) symmetric tensors \((xx,xy,yy)\); canonical stress interpolant |
-| \(L_S\) | **unweighted** \((z,w)+(\nabla z,\nabla w)\), Frobenius products |
+| \(L_S\) | \(c(z,w)+(\nabla z,\nabla w)\), Frobenius products |
 | \(Q_h\), \(J\) | HCT (JM) or Argyris (HZ, AW); Airy map, an exact inclusion |
 | \(L_Q\) | full \(H^2\) norm \((A\,\mathrm{airy}\,\phi,\mathrm{airy}\,\psi)+c\,[(\phi,\psi)+(\nabla\phi,\nabla\psi)]\), \(c=\operatorname{tr}(A)/3\); nonsingular, no gauge |
 
-\(\omega\) multiplies only \(R\). For \(A=\tau I\), \(c=\tau\) and
-\(L_Q=\tau\|\cdot\|_{H^2}^2\): \(\tau\) multiplies all three terms. The first
+\(\omega\) multiplies only \(R\). For \(A=\tau I\), the smoother uses
+\(D+\tau M\), where \(D\) is the div-div matrix and \(M\) is the stress
+mass matrix. On every auxiliary level, \(\tau\) weights only the mass term
+in \(L_S\) and all three terms in \(L_Q=\tau\|\cdot\|_{H^2}^2\). The first
 term is \(J^TM_AJ\), the system form on Airy stresses (since
 \(\operatorname{div}\circ\mathrm{airy}=0\)); with it alone, \(J L_Q^{-1}J^T\)
 would be the exact \(a\)-orthogonal projection onto \(\ker\operatorname{div}\)
@@ -55,7 +57,8 @@ interpolation with averaging for the non-nested HCT/Argyris spaces.
 **Compliance** (`-A`): Mandel coordinates \((\sigma_{xx},\sigma_{yy},
 \sqrt2\sigma_{xy})\), where the identity tensor is the identity matrix. Pass one
 number \(\tau\) for \(\tau I\), or nine row-major entries. Nonsymmetric or
-indefinite input is rejected. The lower-order weight in \(L_Q\) is
+indefinite input is rejected. The mass weight in \(L_S\) and the lower-order
+weight in \(L_Q\) are both
 \(\operatorname{tr}(A)/3\), which is \(\tau\) for \(A=\tau I\).
 
 **Meshes:** straight-sided, conforming, connected triangle meshes (the hole
@@ -79,7 +82,8 @@ n_sigma, n_s, n_q, pcg_tol, pcg_its, pcg_converged, lambda_min, lambda_max,
 kappa, lanczos_steps`. Disabled measurements leave empty fields.
 
 `-check` also verifies that the seminorm part of \(L_Q\) equals \(J^TM_AJ\),
-\(J^TDJ=0\), the lower-order terms of \(L_Q\) on \(1, x-x_0, y-y_0\) against
+\(J^TDJ=0\) (relative to the Airy seminorm matrix for \(A/c\)), the
+lower-order terms of \(L_Q\) on \(1, x-x_0, y-y_0\) against
 exact integrals (to \(10^{-6}\): the affine coefficients come from an
 ill-conditioned point-pinned solve), and symmetry and positivity of \(B\) on
 random vectors, and exits with status 3 on failure.
@@ -111,7 +115,7 @@ make -j4        # MFEM_DIR=... and BUILD_DIR=... override the defaults
 make tau_table  # or one table
 ```
 
-Common settings: compliance \(A=\tau I\), vertex stars with \(\omega=1/3\),
+The tables use compliance \(A=\tau I\), vertex stars with \(\omega=1/3\),
 \(S_h\) degree = stress superdegree (1 for JM, 3 for AW/HZ), PCG tolerance
 1e-8, Lanczos settling to 1e-6 over 5 steps (at most 300).
 
