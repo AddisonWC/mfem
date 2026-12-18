@@ -15,10 +15,6 @@ target_compile_definitions(hx_paper PRIVATE
 
 include(CTest)
 if(BUILD_TESTING)
-  # H1 degrees used in the paper tables.
-  set(degree_jm 1)
-  set(degree_hz 3)
-  set(degree_aw 3)
   foreach(element jm hz aw)
     add_test(NAME check_${element}_exact
              COMMAND hx_paper -e ${element} -r 1 -k 2 -A "0.01" -check)
@@ -27,7 +23,7 @@ if(BUILD_TESTING)
                      -A "2 0.3 0.1 0.3 1 0 0.1 0 1.5" -check)
     # Catch loss of scaling through the PCG convergence check.
     add_test(NAME check_${element}_large_tau
-             COMMAND hx_paper -e ${element} -r 0 -k ${degree_${element}}
+             COMMAND hx_paper -e ${element} -r 0 -k 1
                      -w 0.3333333333333333 -A 10000
                      -maxit 60 -lmaxit 0 -check)
     set_property(TEST check_${element}_exact check_${element}_gmg

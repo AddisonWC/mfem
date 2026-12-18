@@ -108,10 +108,20 @@ cd addisons_experiments/hx_paper_experiments/build
 
 ## Tables
 
-`tables/Makefile` runs the experiments for each table and formats it. Edit the
-experiment settings at the top of the Makefile, and labels, column order, and
-number formats at the top of each table's Python formatter
-(`tables/<table>.py`, with shared helpers in `tables/table_common.py`).
+`tables/Makefile` runs the experiments and formats the tables. Set `MFEM_DIR`
+to a Make build containing `config/config.mk` and `libmfem.a` with SuiteSparse
+enabled, or to a CMake build (default `build-hx`). For a Make build in the
+repository root, set `run` to an absolute output directory and run the
+following from the root with `pdflatex` on the path.
+
+```sh
+make -C addisons_experiments/hx_paper_experiments/tables -j4 \
+     MFEM_DIR="$PWD" BUILD_DIR="${run:?}/build" OUT="$run/tables" \
+     element_table tau_table cantilever_table
+```
+
+With a CMake build, build the driver first or use the default target for all
+tables.
 
 ```sh
 cd addisons_experiments/hx_paper_experiments/tables
@@ -119,14 +129,17 @@ make -j4        # MFEM_DIR=... and BUILD_DIR=... override the defaults
 make tau_table  # or one table
 ```
 
-The tables use compliance \(A=\tau I\), vertex stars with \(\omega=1/3\),
-\(S_h\) degree = stress superdegree (1 for JM, 3 for AW/HZ), PCG tolerance
-1e-8, Lanczos settling to 1e-6 over 5 steps (at most 300).
+All three stress elements use continuous piecewise linear symmetric tensors
+for \(S_h\), so \(\Pi\) is an inclusion in every case. The tables use compliance
+\(A=\tau I\), vertex stars with \(\omega=1/3\), PCG tolerance \(10^{-8}\),
+and 700 Lanczos steps with tolerance-based stopping disabled. The
+\(4\times4\) square uses 150 steps because the matrices have only 320 to 587
+rows and long runs can lose numerical orthogonality at \(\tau=10^{-6}\).
 
 | Table | Mesh and levels | Solves | Columns |
 |---|---|---|---|
 | `element_table` | unit square, \(n_x=4,\dots,128\) | exact and GMG (3 GS sweeps), \(\tau=1\) | \(\kappa\), iterations, dimensions |
-| `tau_table` | unit square, \(n_x=4,\dots,128\) | exact, \(\tau=1,10^{-1},\dots,10^{-4}\) | \(\kappa\), iterations per \(\tau\) |
+| `tau_table` | unit square, \(n_x=4,\dots,128\) | GMG (3 GS sweeps), \(\tau=10^{-6},10^{-3},1,10^3,10^6\) | \(\kappa\), iterations per \(\tau\) |
 | `cantilever_table` | `cantilever_topopt_tri_nobdr`, unrefined | exact, \(\tau=1\) | iterations, \(\kappa\), \(\dim\Sigma_h\) |
 
 The unit square is `meshes/unit-square-4x4.mesh`. The cantilever mesh is
@@ -134,9 +147,10 @@ The unit square is `meshes/unit-square-4x4.mesh`. The cantilever mesh is
 6 holes, so 18 divergence-free modes are not Airy stresses.
 
 Runs are cached in `output/tables/runs/<mesh>/<element>-<aux>-r<level>-tau<tau>.csv`
-(plus stderr logs) and shared between tables. A run is redone only when its CSV
-is missing or `hx_paper` is rebuilt, so delete the matching runs (or
-`make clean`) after changing settings in the Makefile. Each table gets
+(plus stderr logs) and shared between tables. Make regenerates runs when the
+driver, mesh, or Makefile changes. Use a fresh `OUT` when overriding solver
+settings on the command line.
+Each table gets
 `output/tables/<table>/`: `results.csv`, `<table>.tex` (a tabular needing
 booktabs, multirow, graphicx, and siunitx), and `<table>_preview.pdf`.
 The paper uses `element_table.tex` as `multigrid_table.tex` and

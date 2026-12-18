@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Format the tau -> 0 runs (results.csv) as a LaTeX tabular: compliance
-A = tau I, exact auxiliary solves, condition number and PCG iterations for
-each tau.
+"""Format a sweep of A = tau I with multigrid auxiliary solves as a LaTeX table
+of condition numbers and PCG iterations.
 
 Usage: tau_table.py results.csv > tau_table.tex
 
@@ -25,11 +24,11 @@ ROTATE_SUBTABLE_LABELS = True
 NX_COLUMN = (r"$n_x$", "r")
 # Column groups, left to right: (tau, group header).
 TAUS = [
-    (1.0, r"$\tau = 1$"),
-    (1e-1, r"$\tau = 10^{-1}$"),
-    (1e-2, r"$\tau = 10^{-2}$"),
+    (1e-6, r"$\tau = 10^{-6}$"),
     (1e-3, r"$\tau = 10^{-3}$"),
-    (1e-4, r"$\tau = 10^{-4}$"),
+    (1.0, r"$\tau = 1$"),
+    (1e3, r"$\tau = 10^{3}$"),
+    (1e6, r"$\tau = 10^{6}$"),
 ]
 # Sub-columns within each group: (header, alignment, cell from a CSV row).
 SUBCOLUMNS = [
@@ -43,8 +42,8 @@ def main(path):
     subtables = []
     for element, label in SUBTABLES:
         rows = []
-        for level in levels(runs, element, "exact"):
-            group = [runs[(element, "exact", level, tau)] for tau, _ in TAUS]
+        for level in levels(runs, element, "gmg"):
+            group = [runs[(element, "gmg", level, tau)] for tau, _ in TAUS]
             rows.append([nx(group[0])] +
                         [cell(row) for row in group for _, _, cell in SUBCOLUMNS])
         subtables.append((label, rows))
