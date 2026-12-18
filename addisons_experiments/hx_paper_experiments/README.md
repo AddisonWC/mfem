@@ -115,95 +115,33 @@ cd addisons_experiments/hx_paper_experiments/build
 
 ## Tables
 
-`tables/Makefile` runs the experiments and formats the tables. Set `MFEM_DIR`
-to a Make build containing `config/config.mk` and `libmfem.a` with SuiteSparse
-enabled, or to a CMake build. The default is the in-tree Make build when
-configured and `build-hx` otherwise. To reproduce both two-material studies,
-set `run` to an absolute output directory and run the following from the
-repository root with `pdflatex` on the path.
+With a SuiteSparse-enabled in-tree MFEM Make build, run the following from
+the repository root. Set `run` to an absolute project scratch directory.
 
-```sh
-make -C addisons_experiments/hx_paper_experiments/tables -j4 \
-     MFEM_DIR="$PWD" BUILD_DIR="${run:?}/build" OUT="$run/tables" \
-     disk_table elasticity_table
-```
+~~~sh
+make -C addisons_experiments/hx_paper_experiments -j4 \
+  MFEM_DIR="$PWD" BUILD_DIR="$run/build" OUT="$run/tables"
+~~~
 
-These targets each produce an exact and a multigrid table. The default
-target also generates the two unit-square tables. Individual table targets
-are listed below.
+The default target writes four LaTeX tabulars and their CSVs directly to
+`OUT`. Each table name without .tex is also a Make target.
 
-```sh
-cd addisons_experiments/hx_paper_experiments/tables
-make -j4        # MFEM_DIR=... and BUILD_DIR=... override the defaults
-make tau_table  # or one table
-```
+| Table | Study |
+|---|---|
+| multigrid_table.tex | Unit square, 4 to 128 cells per side, exact and GMG auxiliary solves at tau = 1 |
+| tau_table.tex | Same meshes with GMG and five weights from 1e-6 to 1e6 |
+| disc_table.tex | Four-level GMG on the fitted disk, 276 to 17,664 triangles |
+| elasticity_table.tex | Three-level GMG on the remeshed cantilever, 5,480 to 87,680 triangles |
 
-All three stress elements use continuous piecewise linear symmetric tensors
-for \(S_h\), so \(\Pi\) is an inclusion in every case. The stress studies use compliance
-\(A=\tau I\), vertex stars with \(\omega=1/3\), PCG tolerance \(10^{-8}\),
-and 700 Lanczos steps with tolerance-based stopping disabled. The
-\(4\times4\) square uses 150 steps because the matrices have only 320 to 587
-rows and long runs can lose numerical orthogonality at \(\tau=10^{-6}\).
+All three stress elements
+use continuous P1 symmetric tensors and damping 1/3. Lanczos uses 700 steps,
+except on the 4 by 4 grid where 150 steps avoid loss of orthogonality.
+The disc uses compliance-weighted averaging of Argyris Hessians at new
+interface vertices. The elasticity run uses two uniform refinements of
+the [coarse cantilever](results/cantilever-three-level/README.md) and
+all nine pairings of 1, 1000 and 1000000. The relative solver tolerance
+is 1e-8. Individual runs are cached under `OUT/runs`.
 
-| Table | Mesh and levels | Solves | Columns |
-|---|---|---|---|
-| `element_table` | unit square, \(n_x=4,\dots,128\) | exact and GMG (3 GS sweeps), \(\tau=1\) | \(\kappa\), iterations, dimensions |
-| `tau_table` | unit square, \(n_x=4,\dots,128\) | GMG (3 GS sweeps), \(\tau=10^{-6},10^{-3},1,10^3,10^6\) | \(\kappa\), iterations per \(\tau\) |
-| `disk_exact_table`, `disk_gmg_table` | disk inclusion, 3 refinements | \(\tau_1=1\), \(\tau_2=10^{-6},10^{-3},1,10^3,10^6\) | \(\dim\Sigma_h\), \(\tau_2\), \(\kappa\), PCG iterations |
-| `elasticity_exact_table`, `elasticity_gmg_table` | filled cantilever, 1 refinement | \(\mu=1\), \((\lambda_1,\lambda_2)\in\{1,10^3,10^6\}^2\) | MINRES iterations for each element |
-
-The unit square is `meshes/unit-square-4x4.mesh`. The disk study uses
-`meshes/disk-inclusion.mesh`, based on MFEM's `data/square-disc.mesh`.
-Material 1 is the surrounding square. Material 2 fills the central
-24-sided opening of radius 0.2. The stress operator is unconstrained
-and the load is Gaussian as above. The four mesh levels have 276, 1,104,
-4,416 and 17,664 triangles with the supplied Gmsh mesh. The `disk_figure` target compiles
-`meshes/disk-inclusion-diagram.tex`, a standalone TikZ drawing of the
-coarsest mesh. The `disk_table` target includes this figure.
-
-To generate a new disk triangulation with the Gmsh Python package, run
-the following from the repository root. The script reads `data/square-disc.mesh`
-and preserves its 154 exterior triangles and all 24 interface edges.
-
-```sh
-python3 addisons_experiments/hx_paper_experiments/meshes/generate_disk.py \
-    -o "$run/disk-inclusion.mesh"
-```
-
-The script writes the mesh and a matching `disk-inclusion-diagram.tex` in
-the output directory. Use `--size` to set the target element size inside
-the disk. Omitting `-o` regenerates both files in `meshes/`. Run `make
-disk_table` in `tables/` after changing the mesh to refresh the results.
-
-The [mixed elasticity study](cantilever.md#two-materials) uses
-`meshes/cantilever_topopt_tri_filled.mesh`, with the original structure
-as material 1 and the six filled regions as material 2. Both variants
-solve on 77,288 triangles. MINRES uses relative tolerance \(10^{-8}\).
-There is no Lanczos step for elasticity.
-
-The exact variants factor both finest-level auxiliary matrices with
-UMFPACK. GMG uses one V-cycle per auxiliary space, with rediscretization,
-three forward and three backward Gauss--Seidel sweeps per refined level
-and UMFPACK on the input mesh.
-
-The optional `cantilever_table` target retains the original unrefined
-stress sweep with exact auxiliary solvers on the filled cantilever.
-
-Make caches CSVs and stderr logs under `$(OUT)/runs/<mesh>/`, with separate
-`stress/` and `elasticity/` subdirectories for the filled mesh. Make regenerates runs when the
-driver, mesh, or Makefile changes. Use a fresh `OUT` when overriding solver
-settings on the command line.
-Each `$(OUT)/<table>/` contains `results.csv`, `<table>.tex` (a tabular using
-booktabs, multirow, graphicx, and siunitx), and `<table>_preview.pdf`.
-The paper uses `element_table.tex` as `multigrid_table.tex` and
-`cantilever_table.tex` as `topopt_table.tex`. The name `tau_table.tex` is the
-same in both places.
-
-### Weighted disk transfer
-
-With a material override, the Argyris transfer averages Hessian rows at new
-interface vertices using the local compliance weights. HCT is unchanged.
-The disk GMG table in results/disk was generated with the supplied 276-cell
-mesh and the disk_gmg_table Make target settings above. Its condition
-estimates use 700 steps and were checked against 900 steps. The standalone
-TeX includes the tabular and its LaTeX preamble.
+Use `make drivers` to build only the two executables. The optional
+`meshes/generate_disk.py` script regenerates the fitted disk mesh and
+diagram with the Gmsh Python package.
