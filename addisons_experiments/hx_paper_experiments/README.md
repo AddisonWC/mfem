@@ -20,9 +20,9 @@ needs booktabs, graphicx, multirow and siunitx.
 
 | Make target | Experiment | Auxiliary solves |
 |---|---|---|
-| `multigrid_table` | Unit square, 4 to 128 cells per side, $\tau=1$ | Exact and GMG |
-| `tau_table` | Same grids, $\tau=10^{-6},10^{-3},1,10^3,10^6$ | GMG |
-| `disc_table` | Fitted disc, $\tau_1=1$, same five values of $\tau_2$ | Four-level GMG |
+| `multigrid_table` | Unit square, 4 to 128 cells per side, $\beta=1$ | Exact and GMG |
+| `coeff_table` | Same grids, $\beta=10^{-6},10^{-3},1,10^3,10^6$ | GMG |
+| `disc_table` | Fitted disc, $\beta_1=1$, same five values of $\beta_2$ | Four-level GMG |
 | `elasticity_table` | Cantilever, $\mu=1$, all nine pairs in $\{1,10^3,10^6\}^2$ | Three-level GMG |
 
 Append one target to the command to run just that study. The default uses
@@ -69,7 +69,7 @@ of MINRES with a direct solve. Use `-h` for each driver's options.
 ```sh
 make -C "$exp" BUILD_DIR="$run/build" check
 "$run/build/hx_paper" -e jm -r 2 -A 1 -aux exact
-"$run/build/hx_paper" -e aw -m "$exp/meshes/disk-inclusion.mesh" -r 3 -ti 1e6
+"$run/build/hx_paper" -e aw -m "$exp/meshes/disk-inclusion.mesh" -r 3 -bi 1e6
 "$run/build/cantilever" -e hz -r 2 -lambda 1 -li 1e6
 ```
 

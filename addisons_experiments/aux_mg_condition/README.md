@@ -33,7 +33,7 @@ OPENBLAS_NUM_THREADS=1 xargs -P 8 -I{} sh -c '{} 2>/dev/null' < output/cg_comman
 Results: `output/results.csv` (the three configurations), `output/coarse_gauge.csv`
 (the variant), `output/hx_paper_gs1.csv` (full hx_paper HX with `-aux gmg -gs 1`),
 `output/ex43_hx_iterations.csv` (ex43_hx PCG iterations, tol 1e-10),
-`output/h2norm.csv` (H^2 norm, full quadrature: mg and hx, tau = 1),
-`output/h2cheap_tau.csv` (cheap quadrature, r = 3, tau = 1e-2 and 1e-4, c = 1 or tau),
+`output/h2norm.csv` (H^2 norm, full quadrature: mg and hx, beta = 1),
+`output/h2cheap_coeff.csv` (cheap quadrature, r = 3, beta = 1e-2 and 1e-4, c = 1 or beta),
 `output/h2norm_assembly_time.csv`, `output/h2cheap_assembly_time.csv`.
 Commands: `output/h2_commands.txt`, `output/h2cheap_commands.txt`, `output/labeled.sh`.

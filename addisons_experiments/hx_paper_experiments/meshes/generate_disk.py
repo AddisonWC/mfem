@@ -92,7 +92,7 @@ def write_diagram(path, vertices, elements, boundary, interface):
         print(r"""  \foreach \y/\col/\id in {1/materialOne/1,0.945/materialTwo/2} {
     \draw[fill=\col,line width=0.45pt] (1.035,\y) rectangle ++(0.046,-0.033);
     \node[anchor=west,inner sep=0pt] at (1.10,{\y-0.0165})
-      {Material \id\ ($\tau_{\id}$)};
+      {Material \id\ ($\beta_{\id}$)};
   }
 \end{tikzpicture}
 \end{document}""", file=tex)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Full BDM1 HX spectra on domains with holes, for div-div + tau mass.
+"""Full BDM1 HX spectra on domains with holes, for div-div + beta mass.
 
 The domain is the unit square cut into an n x n grid of diagonally split
 squares, with square blocks of cells removed. Each hole adds one harmonic
@@ -8,12 +8,12 @@ the number of holes.
 
 The additive preconditioner is HX (7.3) with exact subspace solves:
 
-    B = R + P (L + tau M)^{-1} P^T + Q (Q^T A Q)^{-1} Q^T,
+    B = R + P (L + beta M)^{-1} P^T + Q (Q^T A Q)^{-1} Q^T,
 
 where P interpolates continuous vector P1, Q = rot from continuous P2 (one
 gauge node removed), and R is Jacobi or exact vertex-patch solves. L is the
 unweighted vector H1 seminorm. The "galerkin" auxiliary replaces
-(L + tau M)^{-1} by (P^T A P)^{-1}, as in the matrix form used by ADS.
+(L + beta M)^{-1} by (P^T A P)^{-1}, as in the matrix form used by ADS.
 """
 
 import argparse
@@ -104,9 +104,9 @@ def harmonic_dimension(div, mass, qmap):
     return kernel - np.linalg.matrix_rank(qmap)
 
 
-def spectrum(div, mass, smap, qmap, stiff1, mass1, edges, tau, smoother,
+def spectrum(div, mass, smap, qmap, stiff1, mass1, edges, beta, smoother,
              aux):
-    a = div + tau * mass
+    a = div + beta * mass
     if smoother == "jacobi":
         b = np.diag(1 / np.diag(a))
     else:
@@ -119,7 +119,7 @@ def spectrum(div, mass, smap, qmap, stiff1, mass1, edges, tau, smoother,
             ids = np.asarray(ids, dtype=int)
             b[np.ix_(ids, ids)] = linalg.inv(a[np.ix_(ids, ids)])
     if aux == "hx":
-        h1 = np.kron(stiff1 + tau * mass1, np.eye(2))
+        h1 = np.kron(stiff1 + beta * mass1, np.eye(2))
     else:
         h1 = smap.T @ a @ smap
     b += smap @ linalg.solve(h1, smap.T, assume_a="pos")
@@ -138,7 +138,7 @@ def main():
     parser.add_argument("--smoother", choices=("jacobi", "patch"),
                         default="patch")
     parser.add_argument("--aux", choices=("hx", "galerkin"), default="hx")
-    parser.add_argument("--taus", default="1e-6,1e-4,1e-2,1,1e2")
+    parser.add_argument("--betas", default="1e-6,1e-4,1e-2,1,1e2")
     parser.add_argument("--show", type=int, default=5,
                         help="number of smallest and largest values to print")
     args = parser.parse_args()
@@ -156,15 +156,15 @@ def main():
     print(f"# n={n} holes={args.holes} bdm_dofs={len(div)} "
           f"harmonic_dim={dim_h} smoother={args.smoother} aux={args.aux}")
     records = []
-    for tau in (float(t) for t in args.taus.split(",")):
-        lam = spectrum(div, mass, smap, qmap, stiff1, mass1, edges, tau,
+    for beta in (float(b) for b in args.betas.split(",")):
+        lam = spectrum(div, mass, smap, qmap, stiff1, mass1, edges, beta,
                        args.smoother, args.aux)
         k = args.show
-        print(f"tau={tau:8.1e} kappa={lam[-1]/lam[0]:10.3e} "
+        print(f"beta={beta:8.1e} kappa={lam[-1]/lam[0]:10.3e} "
               f"kappa_drop{dim_h}={lam[-1]/lam[dim_h]:8.3f}  "
               f"smallest={np.array2string(lam[:k], precision=4)} "
               f"largest={np.array2string(lam[-k:], precision=4)}")
-        records.append(dict(tau=tau, smallest=lam[:k].tolist(),
+        records.append(dict(beta=beta, smallest=lam[:k].tolist(),
                             largest=lam[-k:].tolist()))
     out = AGENT_ARTIFACTS / (f"cohomology_n{n}_holes{args.holes}_"
                              f"{args.smoother}_{args.aux}.json")

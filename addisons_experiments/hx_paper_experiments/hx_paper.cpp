@@ -1,5 +1,5 @@
 // Stress study on the unit square and the fitted disc. The system is
-// (tau sigma, eta) + (div sigma, div eta) with natural boundary conditions.
+// (beta sigma, eta) + (div sigma, div eta) with natural boundary conditions.
 // A seeded Gaussian load measures PCG iterations. A separate Lanczos run
 // estimates the extreme eigenvalues of the preconditioned operator.
 #include "hx_common.hpp"
@@ -13,12 +13,12 @@ using namespace hx;
 
 namespace
 {
-DenseMatrix Compliance(real_t tau)
+DenseMatrix Compliance(real_t beta)
 {
-   MFEM_VERIFY(isfinite(tau) && tau > 0, "Expected a positive finite tau");
+   MFEM_VERIFY(isfinite(beta) && beta > 0, "Expected a positive finite beta");
    DenseMatrix A(3);
    A = 0.0;
-   A(0,0) = A(1,1) = A(2,2) = tau;
+   A(0,0) = A(1,1) = A(2,2) = beta;
    return A;
 }
 
@@ -147,14 +147,14 @@ int main(int argc, char *argv[])
 {
    string file = HX_DEFAULT_MESH, element = "jm", aux = "gmg";
    int ref = 2, sweeps = 3, maxit = 2000, steps = 700, seed = 1;
-   real_t tau = 1, inclusion = numeric_limits<real_t>::quiet_NaN(), tol = 1e-8;
+   real_t beta = 1, inclusion = numeric_limits<real_t>::quiet_NaN(), tol = 1e-8;
 
    OptionsParser args(argc, argv);
    args.AddOption(&file, "-m", "--mesh", "Coarse triangle mesh.");
    args.AddOption(&ref, "-r", "--refinements", "Uniform refinements.");
    args.AddOption(&element, "-e", "--element", "Stress element: jm, aw or hz.");
-   args.AddOption(&tau, "-A", "--compliance", "Scalar coefficient tau.");
-   args.AddOption(&inclusion, "-ti", "--tau-inclusions", "Override tau on material 2.");
+   args.AddOption(&beta, "-A", "--compliance", "Scalar coefficient beta.");
+   args.AddOption(&inclusion, "-bi", "--beta-inclusions", "Override beta on material 2.");
    args.AddOption(&aux, "-aux", "--auxiliary", "Auxiliary solver: exact or gmg.");
    args.AddOption(&sweeps, "-gs", "--gs-sweeps", "Gauss-Seidel sweeps per direction.");
    args.AddOption(&tol, "-tol", "--tolerance", "Relative PCG tolerance.");
@@ -171,8 +171,8 @@ int main(int argc, char *argv[])
    const bool separate = !isnan(inclusion);
    MFEM_VERIFY(!separate || mesh.attributes.Find(2) >= 0,
                "Inclusion override requires element attribute 2");
-   const DenseMatrix C = Compliance(tau);
-   const DenseMatrix Ci = Compliance(separate ? inclusion : tau);
+   const DenseMatrix C = Compliance(beta);
+   const DenseMatrix Ci = Compliance(separate ? inclusion : beta);
    PWConstCoefficient weight(mesh.attributes.Max());
    weight = C.Trace()/3;
    if (separate) { weight(2) = inclusion; }
@@ -210,10 +210,10 @@ int main(int argc, char *argv[])
    const Spectrum s = Lanczos(*A, B, steps, seed);
    MFEM_VERIFY(!steps || (s.lo > 0 && isfinite(s.hi) && s.hi >= s.lo),
                "Invalid Lanczos estimate");
-   cout << "element,aux,refinements,ne,tau,tau_inclusions,n_sigma,n_s,n_q,"
+   cout << "element,aux,refinements,ne,beta,beta_inclusions,n_sigma,n_s,n_q,"
            "pcg_its,lanczos_steps,kappa\n";
    cout << setprecision(12) << element << ',' << aux << ',' << ref << ','
-        << mesh.GetNE() << ',' << tau << ',';
+        << mesh.GetNE() << ',' << beta << ',';
    if (separate) { cout << inclusion; }
    cout << ',' << stress.GetVSize() << ',' << h1.Finest().GetVSize() << ','
         << potential.Finest().GetVSize() << ',' << cg.GetNumIterations() << ','

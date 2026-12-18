@@ -161,7 +161,7 @@ public:
 
 /** The full H^2 norm on the potential space,
     (A airy phi, airy psi) + c [(phi, psi) + (grad phi, grad psi)],
-    with c = tr(A)/3, so that it is tau ||.||_{H^2}^2 for A = tau I. Each term
+    with c = tr(A)/3, so that it is beta ||.||_{H^2}^2 for A = beta I. Each term
     uses the lowest quadrature order that is exact on affine meshes. */
 class ComplianceH2Integrator : public BilinearFormIntegrator
 {
@@ -240,11 +240,11 @@ inline MatrixPtr AssembleH2(FiniteElementSpace &fes, const DenseMatrix &A,
 }
 
 // Argyris requires a single Hessian at each new interface vertex. The two
-// parent traces can differ. Weight their contributions by tau so a coarse
-// correction in the low-tau material cannot induce large energy across the edge.
+// parent traces can differ. Weight their contributions by beta so a coarse
+// correction in the low-beta material cannot induce large energy across the edge.
 inline void WeightInterfaceHessians(FiniteElementSpace &fine,
                                     FiniteElementSpace &coarse,
-                                    SparseMatrix &P, PWConstCoefficient &tau)
+                                    SparseMatrix &P, PWConstCoefficient &beta)
 {
    Mesh &mesh = *fine.GetMesh();
    const int first = coarse.GetMesh()->GetNV();
@@ -260,7 +260,7 @@ inline void WeightInterfaceHessians(FiniteElementSpace &fine,
          if (v < first) { continue; }
          if (material[v] == 0) { material[v] = attr; }
          if (material[v] != attr) { material[v] = -1; }
-         total[v] += tau(attr);
+         total[v] += beta(attr);
       }
    }
 
@@ -304,7 +304,7 @@ inline void WeightInterfaceHessians(FiniteElementSpace &fine,
          }
          Vector values;
          local.GetRow(i, values);
-         values *= tau(mesh.GetAttribute(e))/denominator[r];
+         values *= beta(mesh.GetAttribute(e))/denominator[r];
          weighted.AddRow(r, cols, values);
       }
    }
