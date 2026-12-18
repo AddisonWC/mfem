@@ -25,7 +25,7 @@ element at both Lamé parameter ratios 1 and a million.
 Use the following loop to study the nearly incompressible limit on the
 full mesh. Replace `jm` with `aw` or `hz` to change the stress element.
 The default mesh has 11,002 triangles before any uniform refinements
-(`-r`, default 0). Exact auxiliary solves and dense patch inverses can
+(`-r`, default 0). Auxiliary solves and dense patch inverses can
 make refined runs expensive.
 
 ```sh
@@ -54,6 +54,24 @@ The stress mass and Airy terms use the local compliance. Its trace divided
 by three weights the $H^1$ mass and the lower-order $H^2$ terms on each
 element. The displacement mass inverse is unchanged. The CSV columns
 `lambda` and `lambda_inclusions` report both values.
+
+### Reproducing the paired elasticity tables
+
+With the in-tree MFEM Make build and `pdflatex` available, set `run` to
+an absolute output directory. From the repository root run
+
+```sh
+make -C addisons_experiments/hx_paper_experiments/tables -j4 \
+     MFEM_DIR="$PWD" BUILD_DIR="${run:?}/build" OUT="$run/tables" \
+     elasticity_table
+```
+
+This runs `elasticity_exact_table` and `elasticity_gmg_table` on the same
+uniformly refined filled mesh (77,288 triangles). Each table compares
+MINRES iterations for all nine ordered pairs
+$\lambda_1,\lambda_2\in\{1,10^3,10^6\}$ starting with $(1,1)$. Both
+materials have $\mu=1$. The CSV also records compliance work, residuals,
+reactions, traction errors, the auxiliary solver and the GMG sweep count.
 
 ## Problem
 
@@ -103,12 +121,27 @@ $$
 MINRES uses the block diagonal preconditioner
 $\operatorname{diag}(B_{\rm HX},M_u^{-1})$. The second block is inverted
 exactly on each element. The stress block approximates the inverse of
-$P^TMP+D^TM_u^{-1}D$ with vertex-star solves of weight $1/3$ and exact
-UMFPACK solves for continuous linear symmetric tensors and the Airy
+$P^TMP+D^TM_u^{-1}D$ with vertex-star solves of weight $1/3$ and
+two auxiliary solves for continuous linear symmetric tensors and the Airy
 potential. The [auxiliary norms](README.md) use the material compliance.
 The auxiliary maps respect homogeneous traction. Each connected traction
 component has independent affine boundary data for the potential, with
 the full $H^2$ form controlling the affine kernel.
+
+Use `-aux exact` (default) for UMFPACK on the finest auxiliary matrices
+or `-aux gmg -gs 3` for a symmetric V-cycle with three forward and three
+backward Gauss--Seidel sweeps on each refined level and UMFPACK on the
+coarsest level. Each uniform refinement adds a level. The table uses
+`-r 1`, so the coarse mesh has 19,322 triangles. The displacement mass
+inverse stays exact in both cases.
+
+Each auxiliary operator is rediscretized with its boundary constraints.
+To prolong, expand the coarse coefficients, apply the finite-element
+transfer and recover the independent fine coefficients. For the Airy
+trace $a+bx+cy$, recover $(b,c)$ from the gradient and $a$ from the value
+at one vertex per connected traction component. The residual transfer is
+the transpose. With `-check`, the driver verifies that prolongation followed
+by expansion agrees with transferring the expanded coarse field.
 
 The CSV reports total and free stress dimensions, displacement dimension,
 MINRES iterations, estimated and recomputed relative residuals in the

@@ -16,7 +16,7 @@
 //      rediscretized level operators, n forward Gauss--Seidel sweeps going
 //      down, n backward sweeps going up, and UMFPACK on the input mesh.
 #include "hx_common.hpp"
-#include <functional>
+#include <limits>
 #include <random>
 #include <sstream>
 
@@ -58,6 +58,23 @@ DenseMatrix ParseCompliance(const string &spec)
    return A;
 }
 
+// ComputeElementMatrix (used for the Gaussian load) does not apply domain
+// markers. Select the material inside the integrator for both assembly paths.
+template <typename LocalIntegrator>
+class MaterialIntegrator : public BilinearFormIntegrator
+{
+   LocalIntegrator structure, inclusions;
+public:
+   MaterialIntegrator(const DenseMatrix &A, const DenseMatrix &Ai)
+      : structure(A), inclusions(Ai) { }
+   void AssembleElementMatrix(const FiniteElement &el, ElementTransformation &T,
+                              DenseMatrix &matrix) override
+   {
+      auto &integrator = T.Attribute == 2 ? inclusions : structure;
+      integrator.AssembleElementMatrix(el, T, matrix);
+   }
+};
+
 /** Assemble the stress matrix and, for PCG, a Gaussian load with covariance
     equal to that matrix. Independent element loads L_e g_e have covariance
     L_e L_e^T = A_e, so their covariances add under the same signed assembly. */
@@ -98,62 +115,6 @@ unique_ptr<SparseMatrix> AssembleSystem(const BilinearForm &form, Vector *rhs,
    A->Finalize();
    return A;
 }
-
-/** One auxiliary space on every mesh level. The space on level l is built
-    from a FiniteElementCollection on meshes[l]; operators are rediscretized
-    and must be nonsingular. */
-class AuxiliaryInverse
-{
-   vector<unique_ptr<FiniteElementSpace>> spaces;
-   vector<unique_ptr<SparseMatrix>> operators, prolongations;
-   vector<unique_ptr<Solver>> smoothers;
-   unique_ptr<Solver> inverse;
-public:
-   using FormBuilder = function<unique_ptr<SparseMatrix>(FiniteElementSpace &)>;
-
-   AuxiliaryInverse(const vector<unique_ptr<Mesh>> &meshes,
-                    const FiniteElementCollection &fec, int vdim, bool multigrid,
-                    int sweeps, const FormBuilder &build)
-   {
-      const int first = multigrid ? 0 : int(meshes.size()) - 1;
-      for (size_t l = first; l < meshes.size(); l++)
-      {
-         spaces.emplace_back(new FiniteElementSpace(meshes[l].get(), &fec, vdim,
-                                                    Ordering::byVDIM));
-         FiniteElementSpace &fes = *spaces.back();
-         operators.push_back(build(fes));
-         if (spaces.size() > 1)
-         {
-            OperatorHandle T(Operator::MFEM_SPARSEMAT);
-            fes.GetTransferOperator(*spaces[spaces.size()-2], T);
-            T.SetOperatorOwner(false);
-            prolongations.emplace_back(T.As<SparseMatrix>());
-            smoothers.emplace_back(new GSSmoother(*operators.back(), 1, sweeps));
-         }
-         else
-         {
-            smoothers.emplace_back(new UMFPackSolver(*operators.back()));
-         }
-      }
-      if (!multigrid) { inverse.reset(smoothers.back().release()); return; }
-      Array<Operator *> ops;
-      Array<Solver *> levels;
-      Array<Operator *> P;
-      Array<bool> owned_ops, owned_smoothers, owned_P;
-      for (size_t l = 0; l < operators.size(); l++)
-      {
-         ops.Append(operators[l].get()); levels.Append(smoothers[l].get());
-         owned_ops.Append(false); owned_smoothers.Append(false);
-      }
-      for (auto &p : prolongations) { P.Append(p.get()); owned_P.Append(false); }
-      inverse.reset(new Multigrid(ops, levels, P, owned_ops, owned_smoothers,
-                                  owned_P));
-   }
-
-   FiniteElementSpace &Finest() { return *spaces.back(); }
-   const SparseMatrix &FinestOperator() const { return *operators.back(); }
-   const Solver &Inverse() const { return *inverse; }
-};
 
 class JacobiSmoother : public Solver
 {
@@ -274,6 +235,7 @@ int main(int argc, char *argv[])
    int refinements = 2, degree = 1, sweeps = 1, pcg_max = 2000, lanczos_max = 300,
        lanczos_window = 5, seed = 1;
    real_t damping = 1.0, pcg_tol = 1e-8, lanczos_tol = 1e-6;
+   real_t tau_inclusions = numeric_limits<real_t>::quiet_NaN();
    bool pcg = true, header = true, check = false;
 
    OptionsParser args(argc, argv);
@@ -285,6 +247,8 @@ int main(int argc, char *argv[])
    args.AddOption(&compliance, "-A", "--compliance",
                   "Compliance in Mandel coordinates (xx, yy, sqrt2 xy): one "
                   "number tau for tau I, or 9 numbers row-major.");
+   args.AddOption(&tau_inclusions, "-ti", "--tau-inclusions",
+                  "Use tau I on element attribute 2, overriding -A there.");
    args.AddOption(&smoother_name, "-s", "--smoother",
                   "jacobi, or macro (vertex-star patches).");
    args.AddOption(&damping, "-w", "--damping", "Smoother damping factor.");
@@ -323,11 +287,25 @@ int main(int argc, char *argv[])
    MFEM_VERIFY(degree >= 1 && refinements >= 0 && sweeps >= 1, "invalid option");
    const DenseMatrix A_compliance = ParseCompliance(compliance);
    const real_t c = A_compliance.Trace()/3;
+   const bool separate = !isnan(tau_inclusions);
+   DenseMatrix Ai(A_compliance);
+   if (separate)
+   {
+      MFEM_VERIFY(isfinite(tau_inclusions) && tau_inclusions > 0,
+                  "Inclusion tau must be finite and positive");
+      Ai = 0.0;
+      Ai(0,0) = Ai(1,1) = Ai(2,2) = tau_inclusions;
+   }
    const bool multigrid = aux == "gmg";
 
    vector<unique_ptr<Mesh>> meshes;
    meshes.emplace_back(new Mesh(mesh_file.c_str(), 1, 1));
    const int holes = CheckMesh(*meshes[0]);
+   MFEM_VERIFY(!separate || meshes[0]->attributes.Find(2) >= 0,
+               "Inclusion override requires element attribute 2");
+   PWConstCoefficient weight(meshes[0]->attributes.Max());
+   weight = c;
+   if (separate) { weight(2) = tau_inclusions; }
    cerr << "holes in the domain: " << holes << '\n';
    for (int l = 0; l < refinements; l++)
    {
@@ -344,19 +322,21 @@ int main(int argc, char *argv[])
    FiniteElementSpace stress(&mesh, stress_fec.get());
 
    BilinearForm system_form(&stress);
-   system_form.AddDomainIntegrator(new ComplianceMassIntegrator(A_compliance));
+   system_form.AddDomainIntegrator(
+      new MaterialIntegrator<ComplianceMassIntegrator>(A_compliance, Ai));
    system_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
    Vector b;
    unique_ptr<SparseMatrix> A = AssembleSystem(system_form, pcg ? &b : nullptr,
                                                seed);
 
    AuxiliaryInverse h1(meshes, h1_fec, 3, multigrid, sweeps,
-   [&](FiniteElementSpace &fes) { return AssembleH1(fes, c); });
+   [&](FiniteElementSpace &fes) { return AssembleH1(fes, weight); });
    AuxiliaryInverse potential(meshes, *potential_fec, 1, multigrid, sweeps,
                               [&](FiniteElementSpace &fes)
    {
       BilinearForm form(&fes);
-      form.AddDomainIntegrator(new ComplianceH2Integrator(A_compliance));
+      form.AddDomainIntegrator(
+         new MaterialIntegrator<ComplianceH2Integrator>(A_compliance, Ai));
       return Assemble(form);
    });
 
@@ -377,33 +357,35 @@ int main(int argc, char *argv[])
       // be divergence free.
       FiniteElementSpace &Q = potential.Finest();
       BilinearForm mass_form(&stress), div_form(&stress), airy_form(&Q);
-      mass_form.AddDomainIntegrator(new ComplianceMassIntegrator(A_compliance));
+      // Independently check the elementwise assembly using domain markers.
+      Array<int> structure(mesh.attributes.Max()), inclusions(mesh.attributes.Max());
+      structure = 1;
+      inclusions = 0;
+      if (separate)
+      {
+         structure[1] = 0;
+         inclusions[1] = 1;
+         mass_form.AddDomainIntegrator(new ComplianceMassIntegrator(Ai), inclusions);
+      }
+      mass_form.AddDomainIntegrator(new ComplianceMassIntegrator(A_compliance), structure);
       div_form.AddDomainIntegrator(new MatrixDivDivIntegrator);
-      airy_form.AddDomainIntegrator(new ComplianceAiryIntegrator(A_compliance));
+      airy_form.AddDomainIntegrator(
+         new MaterialIntegrator<ComplianceAiryIntegrator>(A_compliance, Ai));
       unique_ptr<SparseMatrix> M(Assemble(mass_form)), D(Assemble(div_form)),
                  airy(Assemble(airy_form));
-      unique_ptr<SparseMatrix> JtMJ(RAP(*J, *M, *J)), JtDJ(RAP(*J, *D, *J));
+      unique_ptr<SparseMatrix> expected_system(Add(*M, *D));
+      MFEM_VERIFY(RelativeDifference(*expected_system, *A) < 1e-10,
+                  "Element assembly differs from the material-weighted system");
+      unique_ptr<SparseMatrix> JtMJ(RAP(*J, *M, *J)), DJ(Mult(*D, *J));
       const double airy_error = RelativeDifference(*airy, *JtMJ);
-      // J^T D J is independent of the compliance. Normalize by the Airy
-      // energy for A/c so that scaling A cannot change this check.
-      const double div_error = JtDJ->MaxNorm()/(airy->MaxNorm()/c);
-      // The lower-order part of L_Q on phi = 1, x - x0, y - y0 (x0 = vertex
-      // 0), which span the kernel of the seminorm. The first three DOFs of a
-      // vertex are the value and gradient there, so fixing them in the
-      // seminorm system recovers each function's coefficients. That solve is
-      // ill conditioned, so this check is only accurate to ~1e-8 for r <= 2.
-      Array<int> fixed_dofs;
-      Q.GetVertexDofs(0, fixed_dofs);
-      fixed_dofs.SetSize(3);
-      SparseMatrix fixed(*airy);
-      for (int &d : fixed_dofs)
-      {
-         d = UnsignIndex(d);
-         fixed.EliminateRowCol(d, Operator::DIAG_ONE);
-      }
-      UMFPackSolver fixed_inverse(fixed);
+      // D is the div-div matrix. Its kernel is independent of the mass
+      // weight. Check D J directly, before J^T amplifies cancellation error.
+      const double div_error = DJ->MaxNorm()/(D->MaxNorm()*J->MaxNorm());
+      // The HCT and Argyris DOFs give the three affine kernel functions
+      // directly. Recovering them by pinning a point in the seminorm solve
+      // is ill-conditioned on refined meshes with large jumps.
       const real_t *x0 = mesh.GetVertex(0);
-      real_t moments[3] = {0.0, 0.0, 0.0}; // |Omega|, int (x-x0)^2, int (y-y0)^2
+      real_t moments[3] = {0.0, 0.0, 0.0}; // weighted moments of 1, dx^2, dy^2
       const IntegrationRule &quadratic = IntRules.Get(Geometry::TRIANGLE, 2);
       for (int e = 0; e < mesh.GetNE(); e++)
       {
@@ -414,7 +396,7 @@ int main(int argc, char *argv[])
             T.SetIntPoint(&ip);
             Vector X;
             T.Transform(ip, X);
-            const real_t w = ip.weight*T.Weight();
+            const real_t w = weight(T.Attribute)*ip.weight*T.Weight();
             moments[0] += w;
             for (int d = 0; d < 2; d++) { moments[d+1] += w*(X(d) - x0[d])*(X(d) - x0[d]); }
          }
@@ -423,15 +405,25 @@ int main(int argc, char *argv[])
       const SparseMatrix &LQ = potential.FinestOperator();
       for (int j = 0; j < 3; j++)
       {
-         Vector phi(Q.GetVSize()), r(phi.Size()), v(phi.Size());
+         Vector phi(Q.GetVSize()), r(phi.Size());
          phi = 0.0;
-         phi(fixed_dofs[j]) = 1.0;
-         airy->Mult(phi, r);
-         for (int d : fixed_dofs) { r(d) = 0.0; }
-         fixed_inverse.Mult(r, v);
-         phi -= v;
-         // c (||phi||^2 + ||grad phi||^2); the seminorm vanishes on affines.
-         const real_t exact = c*(moments[j] + (j ? moments[0] : 0.0));
+         Array<int> dofs, vertices;
+         for (int v = 0; v < mesh.GetNV(); v++)
+         {
+            Q.GetVertexDofs(v,dofs);
+            phi(dofs[0]) = j ? mesh.GetVertex(v)[j-1] - x0[j-1] : 1.0;
+            if (j) { phi(dofs[j]) = 1.0; }
+         }
+         // The oriented edge normal is (dy,-dx), without normalization.
+         for (int e = 0; j && e < mesh.GetNEdges(); e++)
+         {
+            mesh.GetEdgeVertices(e,vertices);
+            Q.GetEdgeInteriorDofs(e,dofs);
+            const real_t *a = mesh.GetVertex(vertices[0]);
+            const real_t *b = mesh.GetVertex(vertices[1]);
+            phi(dofs[0]) = j == 1 ? b[1]-a[1] : a[0]-b[0];
+         }
+         const real_t exact = moments[j] + (j ? moments[0] : 0.0);
          LQ.Mult(phi, r);
          lower_error = std::max(lower_error, std::abs(double(phi*r) - exact)/exact);
       }
@@ -487,7 +479,7 @@ int main(int argc, char *argv[])
    {
       cout << "element,mesh,refinements,ne,h_max,degree,compliance,smoother,damping,"
            "aux,gs_sweeps,n_sigma,n_s,n_q,pcg_tol,pcg_its,pcg_converged,"
-           "lambda_min,lambda_max,kappa,lanczos_steps\n";
+           "lambda_min,lambda_max,kappa,lanczos_steps,tau_inclusions\n";
    }
    cout << element << ',' << mesh_file << ',' << refinements << ',' << mesh.GetNE()
         << ',' << h_max << ',' << degree << ',' << A_text.str() << ','
@@ -495,6 +487,8 @@ int main(int argc, char *argv[])
         << (multigrid ? to_string(sweeps) : string()) << ','
         << stress.GetVSize() << ',' << h1.Finest().GetVSize() << ','
         << potential.Finest().GetVSize() << ',' << pcg_tol << ',' << pcg_its << ','
-        << pcg_converged << ',' << spectrum.str() << endl;
+        << pcg_converged << ',' << spectrum.str() << ',';
+   if (separate) { cout << tau_inclusions; }
+   cout << endl;
    return failures ? 3 : 0;
 }

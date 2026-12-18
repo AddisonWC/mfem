@@ -1,4 +1,4 @@
-// Hellinger-Reissner plane strain on the perforated cantilever.
+// Hellinger-Reissner plane strain on the cantilever.
 // The trial stress is lift + P*s, with homogeneous normal trace for P*s.
 // The clamped boundary contributes zero to the first equation.
 #include "hx_common.hpp"
@@ -131,7 +131,8 @@ struct Boundary
    // Columns span homogeneous corrections. On each traction component
    // an Airy potential has an independent affine trace and constant gradient.
    // The full H2 form controls all affine functions, so no gauge is needed.
-   MatrixPtr Restriction(FiniteElementSpace &fes, bool airy = false) const
+   MatrixPtr Restriction(FiniteElementSpace &fes, bool airy = false,
+                         MatrixPtr *dual = nullptr) const
    {
       const int n = fes.GetVSize();
       vector<char> fixed(n,0);
@@ -187,6 +188,36 @@ struct Boundary
          }
       }
       P->Finalize();
+      if (airy && dual)
+      {
+         // For an affine trace a + bx + cy, recover a,b,c from the value
+         // and gradient at one vertex of the component. Unlike the other
+         // columns, these three columns in P are not orthonormal.
+         dual->reset(new SparseMatrix(n,cols.size()));
+         vector<bool> seen(components,false);
+         for (int v = 0; v < fes.GetMesh()->GetNV(); v++)
+         {
+            const int c = component[v];
+            if (c < 0 || seen[c]) { continue; }
+            seen[c] = true;
+            fes.GetVertexVDofs(v,d);
+            const real_t *x = fes.GetMesh()->GetVertex(v);
+            (*dual)->Set(d[0],3*c,1);
+            for (int k = 0; k < 2; k++)
+            {
+               (*dual)->Set(d[k+1],3*c,-x[k]);
+               (*dual)->Set(d[k+1],3*c+k+1,1);
+            }
+         }
+         for (int j = 3*components; j < P->Width(); j++)
+         {
+            for (const auto &entry : cols[j])
+            {
+               if (entry.second != 0) { (*dual)->Set(entry.first,j,entry.second); }
+            }
+         }
+         (*dual)->Finalize();
+      }
       return P;
    }
 };
@@ -437,12 +468,15 @@ int main(int argc, char *argv[])
    int ref = 0, maxit = 5000, print = 0;
    real_t lambda = 1, mu = 1, tol = 1e-8;
    real_t lambda_inclusions = numeric_limits<real_t>::quiet_NaN();
-   string output;
+   string output, aux = "exact";
+   int sweeps = 3;
    bool check = false;
    OptionsParser args(argc,argv);
    args.AddOption(&file,"-m","--mesh","Cantilever mesh.");
    args.AddOption(&element,"-e","--element","Stress element: jm, aw or hz.");
    args.AddOption(&ref,"-r","--refinements","Uniform mesh refinements.");
+   args.AddOption(&aux,"-aux","--auxiliary","Auxiliary solver: exact or gmg.");
+   args.AddOption(&sweeps,"-gs","--gs-sweeps","Gauss-Seidel sweeps per direction.");
    args.AddOption(&lambda,"-lambda","--lambda","First Lame parameter.");
    args.AddOption(&lambda_inclusions,"-li","--lambda-inclusions",
                   "Override lambda on element attribute 2 (filled holes).");
@@ -461,8 +495,16 @@ int main(int argc, char *argv[])
                "Plane strain requires mu > 0 and lambda + mu > 0");
    MFEM_VERIFY(ref>=0 && maxit>0 && tol>0 && tol<1,"Invalid solver options");
 
-   Mesh mesh(file.c_str(),1,1);
-   for (int i = 0; i < ref; i++) { mesh.UniformRefinement(); }
+   const bool gmg = aux == "gmg";
+   MFEM_VERIFY((gmg || aux == "exact") && sweeps > 0,"Invalid auxiliary options");
+   vector<unique_ptr<Mesh>> meshes;
+   meshes.emplace_back(new Mesh(file.c_str(),1,1));
+   for (int i = 0; i < ref; i++)
+   {
+      if (gmg) { meshes.emplace_back(new Mesh(*meshes.back())); }
+      meshes.back()->UniformRefinement();
+   }
+   Mesh &mesh = *meshes.back();
    const int holes = CheckMesh(mesh);
    Boundary bc(mesh);
    const bool separate = !isnan(lambda_inclusions);
@@ -492,10 +534,8 @@ int main(int argc, char *argv[])
    unique_ptr<FiniteElementCollection> qfec(
       FiniteElementCollection::New(potential_name));
    H1_FECollection hfec(1,2);
-   FiniteElementSpace stress(&mesh,sfec.get()), h1(&mesh,&hfec,3,Ordering::byVDIM),
-                      potential(&mesh,qfec.get());
-   auto P = bc.Restriction(stress), H = bc.Restriction(h1),
-        Q = bc.Restriction(potential,true);
+   FiniteElementSpace stress(&mesh,sfec.get());
+   auto P = bc.Restriction(stress);
    const Vector lift = bc.Lift(stress,jm);
    cerr << "Elements " << mesh.GetNE() << ", holes " << holes
         << ", traction components " << bc.components
@@ -541,8 +581,29 @@ int main(int argc, char *argv[])
    divdiv.reset();
    StarSmoother smoother(*A,stress,P.get());
    A.reset();
-   auto Pi = Transfer(h1,stress,new IdentityInterpolator,*H,*P);
-   auto J = Transfer(potential,stress,new AiryInterpolator,*Q,*P);
+   AuxiliaryInverse h1(meshes,hfec,3,gmg,sweeps,
+   [&](FiniteElementSpace &fes) { return AssembleH1(fes,h1_weight); },
+   [](FiniteElementSpace &fes, MatrixPtr &)
+   {
+      return Boundary(*fes.GetMesh()).Restriction(fes);
+   },check);
+   AuxiliaryInverse potential(meshes,*qfec,1,gmg,sweeps,
+   [&](FiniteElementSpace &fes)
+   {
+      BilinearForm h2(&fes);
+      h2.AddDomainIntegrator(new ComplianceH2Integrator(C),structure);
+      if (separate)
+      {
+         h2.AddDomainIntegrator(new ComplianceH2Integrator(Ci),inclusions);
+      }
+      return Assemble(h2);
+   },
+   [&](FiniteElementSpace &fes, MatrixPtr &dual)
+   {
+      return Boundary(*fes.GetMesh()).Restriction(fes,true,gmg ? &dual : nullptr);
+   },check);
+   auto Pi = Transfer(h1.Finest(),stress,new IdentityInterpolator,h1.Basis(),*P);
+   auto J = Transfer(potential.Finest(),stress,new AiryInterpolator,potential.Basis(),*P);
    if (check)
    {
       MatrixPtr DJ(Mult(*D,*J));
@@ -550,16 +611,7 @@ int main(int argc, char *argv[])
       MFEM_VERIFY(defect < 1e-9,
                   "Constrained Airy map has nonzero divergence: " << defect);
    }
-   BilinearForm h2(&potential);
-   h2.AddDomainIntegrator(new ComplianceH2Integrator(C),structure);
-   if (separate)
-   {
-      h2.AddDomainIntegrator(new ComplianceH2Integrator(Ci),inclusions);
-   }
-   MatrixPtr Ls(RAP(*H,*AssembleH1(h1,h1_weight),*H));
-   MatrixPtr Lq(RAP(*Q,*Assemble(h2),*Q));
-   UMFPackSolver Sinv(*Ls), Qinv(*Lq);
-   AdditiveHX hx_prec(smoother,1.0/3,*Pi,Sinv,*J,Qinv);
+   AdditiveHX hx_prec(smoother,1.0/3,*Pi,h1.Inverse(),*J,potential.Inverse());
    BlockDiagonalPreconditioner B(offsets);
    B.SetDiagonalBlock(0,&hx_prec);
    B.SetDiagonalBlock(1,&u.inverse);
@@ -591,14 +643,15 @@ int main(int argc, char *argv[])
    cout << "element,lambda,mu,refinements,elements,stress_dofs,free_stress_dofs,"
         "displacement_dofs,iterations,converged,estimated_relres,true_relres,"
         "load_y,reaction_x,reaction_y,reaction_moment,traction_error,work,"
-        "lambda_inclusions\n";
+        "lambda_inclusions,aux,gs_sweeps\n";
    cout << setprecision(12) << element << ',' << lambda << ',' << mu << ','
         << ref << ',' << mesh.GetNE() << ',' << stress.GetVSize() << ','
         << P->Width() << ',' << D->Height() << ',' << solver.GetNumIterations()
         << ',' << int(ok) << ',' << solver.GetFinalRelNorm() << ',' << rel
         << ',' << balance.load << ',' << balance.rx << ',' << balance.ry
         << ',' << balance.moment << ',' << balance.traction_error << ','
-        << work << ',' << lambda_inclusions << endl;
+        << work << ',' << lambda_inclusions << ','
+        << aux << ',' << (gmg ? to_string(sweeps) : string()) << endl;
    if (!ok) { cerr << "Solve or traction check failed\n"; return 2; }
    if (check)
    {

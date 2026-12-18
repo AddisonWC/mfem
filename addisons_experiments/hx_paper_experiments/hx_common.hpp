@@ -5,6 +5,7 @@
 #include "mfem.hpp"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -213,6 +214,95 @@ inline unique_ptr<SparseMatrix> AssembleH1(FiniteElementSpace &fes, real_t c)
    ConstantCoefficient weight(c);
    return AssembleH1(fes,weight);
 }
+
+/** One auxiliary space on every mesh level. The space on level l is built
+    from a FiniteElementCollection on meshes[l]; operators are rediscretized
+    and must be nonsingular. */
+class AuxiliaryInverse
+{
+   vector<unique_ptr<FiniteElementSpace>> spaces;
+   vector<unique_ptr<SparseMatrix>> operators, prolongations;
+   vector<unique_ptr<Solver>> smoothers;
+   unique_ptr<Solver> inverse;
+   unique_ptr<SparseMatrix> basis;
+public:
+   using FormBuilder = function<unique_ptr<SparseMatrix>(FiniteElementSpace &)>;
+
+   // The optional basis maps independent coefficients to the full space.
+   // Its dual transpose recovers independent coefficients after refinement.
+   // For orthonormal columns the basis itself is the dual.
+   using BasisBuilder = function<unique_ptr<SparseMatrix>(
+      FiniteElementSpace &, unique_ptr<SparseMatrix> &)>;
+
+   AuxiliaryInverse(const vector<unique_ptr<Mesh>> &meshes,
+                    const FiniteElementCollection &fec, int vdim, bool multigrid,
+                    int sweeps, const FormBuilder &build,
+                    const BasisBuilder &constrain = {}, bool check = false)
+   {
+      const int first = multigrid ? 0 : int(meshes.size()) - 1;
+      for (size_t l = first; l < meshes.size(); l++)
+      {
+         spaces.emplace_back(new FiniteElementSpace(meshes[l].get(), &fec, vdim,
+                                                    Ordering::byVDIM));
+         FiniteElementSpace &fes = *spaces.back();
+         auto op = build(fes);
+         auto coarse_basis = std::move(basis);
+         unique_ptr<SparseMatrix> dual;
+         if (constrain)
+         {
+            basis = constrain(fes,dual);
+            op.reset(RAP(*basis,*op,*basis));
+         }
+         operators.push_back(std::move(op));
+         if (spaces.size() > 1)
+         {
+            OperatorHandle T(Operator::MFEM_SPARSEMAT);
+            fes.GetTransferOperator(*spaces[spaces.size()-2], T);
+            auto &full = *T.As<SparseMatrix>();
+            if (constrain)
+            {
+               prolongations.emplace_back(RAP(dual ? *dual : *basis,full,*coarse_basis));
+               if (check)
+               {
+                  unique_ptr<SparseMatrix> a(Mult(full,*coarse_basis));
+                  unique_ptr<SparseMatrix> b(Mult(*basis,*prolongations.back()));
+                  unique_ptr<SparseMatrix> diff(Add(1.0,*a,-1.0,*b));
+                  MFEM_VERIFY(diff->MaxNorm() < 1e-8*a->MaxNorm(),
+                              "Prolongation violates the auxiliary constraints");
+               }
+            }
+            else
+            {
+               T.SetOperatorOwner(false);
+               prolongations.emplace_back(&full);
+            }
+            smoothers.emplace_back(new GSSmoother(*operators.back(), 1, sweeps));
+         }
+         else
+         {
+            smoothers.emplace_back(new UMFPackSolver(*operators.back()));
+         }
+      }
+      if (!multigrid) { inverse.reset(smoothers.back().release()); return; }
+      Array<Operator *> ops;
+      Array<Solver *> levels;
+      Array<Operator *> P;
+      Array<bool> owned_ops, owned_smoothers, owned_P;
+      for (size_t l = 0; l < operators.size(); l++)
+      {
+         ops.Append(operators[l].get()); levels.Append(smoothers[l].get());
+         owned_ops.Append(false); owned_smoothers.Append(false);
+      }
+      for (auto &p : prolongations) { P.Append(p.get()); owned_P.Append(false); }
+      inverse.reset(new Multigrid(ops, levels, P, owned_ops, owned_smoothers,
+                                  owned_P));
+   }
+
+   FiniteElementSpace &Finest() { return *spaces.back(); }
+   const SparseMatrix &FinestOperator() const { return *operators.back(); }
+   const SparseMatrix &Basis() const { return *basis; }
+   const Solver &Inverse() const { return *inverse; }
+};
 
 /// Exact inverses of the system matrix restricted to each vertex star.
 class StarSmoother : public Solver

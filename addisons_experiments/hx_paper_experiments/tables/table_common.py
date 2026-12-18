@@ -1,11 +1,41 @@
 """Shared reading and formatting for the hx_paper LaTeX tables."""
 import csv
+from itertools import product
 import math
 import sys
 
 
 SIGMA_HEADER = r"{$\dim\Sigma_h$}"
 SIGMA_COLSPEC = "S[table-format=6.0, group-separator={,}, group-minimum-digits=4]"
+ELEMENTS = {"jm": "Johnson--Mercier", "aw": "Arnold--Winther", "hz": "Hu--Zhang"}
+
+
+def material_runs(path, *parameters):
+    """Read a complete grid of material parameters for each stress element."""
+    runs = {}
+    axes = [set() for _ in parameters]
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            values = tuple(float(row[p]) for p in parameters)
+            key = (row["element"], *values)
+            if key in runs or key[0] not in ELEMENTS:
+                sys.exit(f"duplicate or unexpected run: {key}")
+            runs[key] = row
+            for axis, value in zip(axes, values):
+                axis.add(value)
+    grid = list(product(*(sorted(axis) for axis in axes)))
+    if not runs or len(runs) != len(ELEMENTS)*len(grid):
+        sys.exit("incomplete material study")
+    return runs, grid
+
+
+def parameter(x):
+    """Typeset powers of ten in the material tables."""
+    if x > 0 and x not in (1, 10):
+        n = round(math.log10(x))
+        if x == 10.0**n:
+            return rf"$10^{{{n}}}$"
+    return "$" + f"{x:g}" + "$"
 
 
 def load_runs(path):
