@@ -215,6 +215,68 @@ inline unique_ptr<SparseMatrix> AssembleH1(FiniteElementSpace &fes, real_t c)
    return AssembleH1(fes,weight);
 }
 
+// At new interface vertices the coarse Argyris Hessian has two traces.
+// Average these rows with the material weights to avoid transferring
+// curvature from the low-weight side to the high-weight side.
+inline void WeightInterfaceHessians(FiniteElementSpace &fes, FiniteElementSpace &cf,
+                                    SparseMatrix &full, PWConstCoefficient &weightByMaterial)
+{
+   auto &fm=*fes.GetMesh();
+
+
+   auto mark=[](FiniteElementSpace &f) {
+      vector<int> m(f.GetNDofs());
+      Array<int> a;
+      for(int k=0;k<f.GetNE();k++){
+         f.GetElementDofs(k,a);
+         for(int j:a) m[j<0?-1-j:j]|=f.GetMesh()->GetAttribute(k);
+      }
+      return m;
+   };
+   auto mf=mark(fes);
+   vector<int> hess(fes.GetNDofs());
+   Array<int> v;
+   for(int j=cf.GetMesh()->GetNV();j<fm.GetNV();j++){
+      fes.GetVertexDofs(j,v);
+      for(int i=3;i<v.Size();i++) if(mf[v[i]]==3)hess[v[i]]=1;
+   }
+   if(std::count(hess.begin(),hess.end(),1)){
+      SparseMatrix fixed(full.Height(),full.Width());
+      Array<int> col,fd,cd;
+      Vector row;
+      vector<double> wt(full.Height());
+      for(int i=0;i<full.Height();i++) if(!hess[i]){
+         full.GetRow(i,col,row);fixed.AddRow(i,col,row);
+      }
+      auto weight=[&](int k){return weightByMaterial(fm.GetAttribute(k));};
+      for(int k=0;k<fm.GetNE();k++){
+         fes.GetElementDofs(k,fd);
+         for(int r:fd) if(r>=0 && hess[r])wt[r]+=weight(k);
+      }
+      const auto &ref=fm.GetRefinementTransforms();
+      for(int k=0;k<fm.GetNE();k++){
+         fes.GetElementDofs(k,fd);
+         DenseMatrix phys,refmat;
+         for(int i=0;i<fd.Size();i++){
+            int r=fd[i];
+            if(r<0||!hess[r])continue;
+            if(!phys.Height()){
+               const auto &emb=ref.embeddings[k];
+               IsoparametricTransformation child;
+               child.SetIdentityTransformation(Geometry::TRIANGLE);
+               child.SetPointMat(ref.point_matrices[Geometry::TRIANGLE](emb.matrix));
+               cf.GetElementDofs(emb.parent,cd);
+               fes.GetFE(k)->GetPhysicalTransferMatrix(refmat,child,*fes.GetElementTransformation(k),phys);
+            }
+            Vector u;
+            phys.GetRow(i,u);u*=weight(k)/wt[r];
+            fixed.AddRow(r,cd,u);
+         }
+      }
+      fixed.Finalize();full.Swap(fixed);
+   }
+}
+
 /** One auxiliary space on every mesh level. The space on level l is built
     from a FiniteElementCollection on meshes[l]; operators are rediscretized
     and must be nonsingular. */
@@ -237,7 +299,8 @@ public:
    AuxiliaryInverse(const vector<unique_ptr<Mesh>> &meshes,
                     const FiniteElementCollection &fec, int vdim, bool multigrid,
                     int sweeps, const FormBuilder &build,
-                    const BasisBuilder &constrain = {}, bool check = false)
+                    const BasisBuilder &constrain = {}, bool check = false,
+                    PWConstCoefficient *transfer_weights = nullptr)
    {
       const int first = multigrid ? 0 : int(meshes.size()) - 1;
       for (size_t l = first; l < meshes.size(); l++)
@@ -259,6 +322,11 @@ public:
             OperatorHandle T(Operator::MFEM_SPARSEMAT);
             fes.GetTransferOperator(*spaces[spaces.size()-2], T);
             auto &full = *T.As<SparseMatrix>();
+            if (transfer_weights)
+            {
+               WeightInterfaceHessians(fes, *spaces[spaces.size()-2], full,
+                                       *transfer_weights);
+            }
             if (constrain)
             {
                prolongations.emplace_back(RAP(dual ? *dual : *basis,full,*coarse_basis));

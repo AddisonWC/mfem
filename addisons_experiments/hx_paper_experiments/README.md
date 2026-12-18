@@ -198,3 +198,12 @@ booktabs, multirow, graphicx, and siunitx), and `<table>_preview.pdf`.
 The paper uses `element_table.tex` as `multigrid_table.tex` and
 `cantilever_table.tex` as `topopt_table.tex`. The name `tau_table.tex` is the
 same in both places.
+
+### Weighted disk transfer
+
+With a material override, the Argyris transfer averages Hessian rows at new
+interface vertices using the local compliance weights. HCT is unchanged.
+The disk GMG table in results/disk was generated with the supplied 276-cell
+mesh and the disk_gmg_table Make target settings above. Its condition
+estimates use 700 steps and were checked against 900 steps. The standalone
+TeX includes the tabular and its LaTeX preamble.

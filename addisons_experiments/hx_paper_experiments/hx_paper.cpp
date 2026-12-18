@@ -338,7 +338,7 @@ int main(int argc, char *argv[])
       form.AddDomainIntegrator(
          new MaterialIntegrator<ComplianceH2Integrator>(A_compliance, Ai));
       return Assemble(form);
-   });
+   }, {}, false, separate && element != "jm" ? &weight : nullptr);
 
    unique_ptr<SparseMatrix> Pi(Interpolation(h1.Finest(), stress,
                                              new IdentityInterpolator));
