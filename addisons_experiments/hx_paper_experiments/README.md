@@ -1,9 +1,9 @@
 # HX paper experiments
 
-One standalone driver, `hx_paper`, for the additive HX preconditioner on the
-lowest-order symmetric H(div) stress spaces. It uses only the MFEM library
-(spaces, integrators, multigrid), not `examples/` or the other projects in
-`addisons_experiments`.
+Two standalone drivers share the additive HX implementation in
+`hx_common.hpp`. The original `hx_paper` measures the stress preconditioner.
+[The mixed cantilever example](cantilever.md) solves for stress and
+displacement with MINRES. Both use the MFEM library directly.
 
 ## Problem and preconditioner
 

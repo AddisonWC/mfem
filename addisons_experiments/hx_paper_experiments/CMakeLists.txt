@@ -38,3 +38,24 @@ if(BUILD_TESTING)
   set_tests_properties(check_jm_large_tau_gmg check_jm_small_tau_gmg
                        PROPERTIES ENVIRONMENT "OPENBLAS_NUM_THREADS=1")
 endif()
+
+add_executable(cantilever cantilever.cpp)
+target_link_libraries(cantilever PRIVATE mfem)
+target_compile_features(cantilever PRIVATE cxx_std_11)
+target_compile_definitions(cantilever PRIVATE
+  CANTILEVER_MESH="${CMAKE_CURRENT_SOURCE_DIR}/meshes/cantilever_topopt_tri.mesh")
+
+if(BUILD_TESTING)
+  foreach(element jm aw hz)
+    foreach(lambda 1 1000000)
+      add_test(NAME cantilever_${element}_${lambda}
+               COMMAND cantilever -e ${element} -lambda ${lambda} -tol 1e-10
+                       -m "${CMAKE_CURRENT_SOURCE_DIR}/meshes/cantilever-test.mesh"
+                       -check)
+    endforeach()
+    add_test(NAME cantilever_${element}_inclusions
+             COMMAND cantilever -e ${element} -lambda 1 -li 1000000 -tol 1e-10
+                     -m "${CMAKE_CURRENT_SOURCE_DIR}/meshes/cantilever-test.mesh"
+                     -check)
+  endforeach()
+endif()
