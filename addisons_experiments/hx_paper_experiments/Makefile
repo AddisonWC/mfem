@@ -8,7 +8,7 @@ OUT ?= $(EXPERIMENT_DIR)/output/tables
 include $(MFEM_DIR)/config/config.mk
 
 MESHES := $(EXPERIMENT_DIR)/meshes
-BEAM := $(EXPERIMENT_DIR)/results/cantilever-three-level/cantilever-coarse.mesh
+BEAM := $(MESHES)/cantilever-coarse.mesh
 STRESS := $(BUILD_DIR)/hx_paper
 ELASTICITY := $(BUILD_DIR)/cantilever
 SCRIPTS := $(EXPERIMENT_DIR)/tables
@@ -46,23 +46,21 @@ $(OUT)/elasticity_table.csv: $(foreach e,$(ELEMENTS),$(foreach a,$(LAMBDAS),\
 # The first filename field is the element. The remaining fields are numeric
 # parameters or the auxiliary solver. Use decimal notation for small tau.
 field = $(word $(1),$(subst -, ,$*))
-STRESS_ARGS := -k 1 -s macro -w 0.3333333333333333 -gs 3 -tol 1e-8 \
-               -maxit 2000 -ltol 0 -seed 1
 $(RUNS)/square/%.csv: $(STRESS) $(MESHES)/unit-square-4x4.mesh
 	@mkdir -p $(@D)
-	$< $(STRESS_ARGS) -m $(word 2,$^) -e $(call field,1) -aux $(call field,2) \
+	$< -m $(word 2,$^) -e $(call field,1) -aux $(call field,2) \
 	  -r $(call field,3) -A $(call field,4) \
 	  -lmaxit $(if $(filter 0,$(call field,3)),150,700) > $@ 2> $(@:.csv=.log)
 
 $(RUNS)/disc/%.csv: $(STRESS) $(MESHES)/disk-inclusion.mesh
 	@mkdir -p $(@D)
-	$< $(STRESS_ARGS) -m $(word 2,$^) -e $(call field,1) -aux gmg \
+	$< -m $(word 2,$^) -e $(call field,1) -aux gmg \
 	  -r 3 -A 1 -ti $(call field,2) -lmaxit 700 > $@ 2> $(@:.csv=.log)
 
 $(RUNS)/beam/%.csv: $(ELASTICITY) $(BEAM)
 	@mkdir -p $(@D)
-	$< -m $(word 2,$^) -e $(call field,1) -aux gmg -gs 3 -r 2 -mu 1 \
-	  -lambda $(call field,2) -li $(call field,3) -tol 1e-8 -maxit 5000 \
+	$< -m $(word 2,$^) -e $(call field,1) -aux gmg -r 2 \
+	  -lambda $(call field,2) -li $(call field,3) \
 	  > $@ 2> $(@:.csv=.log)
 
 TABLES := multigrid_table tau_table disc_table elasticity_table
@@ -73,10 +71,16 @@ $(addprefix $(OUT)/,$(addsuffix .csv,$(TABLES))):
 	head -n 1 $< > $@
 	@for f in $^; do tail -n +2 $$f || exit 1; done >> $@
 
-$(OUT)/multigrid_table.tex: $(SCRIPTS)/element_table.py
-$(OUT)/tau_table.tex: $(SCRIPTS)/tau_table.py
-$(OUT)/disc_table.tex: $(SCRIPTS)/inclusion_table.py
-$(OUT)/elasticity_table.tex: $(SCRIPTS)/elasticity_table.py
-$(OUT)/%.tex: $(OUT)/%.csv $(SCRIPTS)/table_common.py
-	python3 -B $(filter-out $(SCRIPTS)/table_common.py,$(filter %.py,$^)) $< \
-	  $(if $(filter disc_table elasticity_table,$*),gmg) > $@
+$(OUT)/%.tex: $(OUT)/%.csv $(SCRIPTS)/format.py
+	python3 -B $(SCRIPTS)/format.py $* $< > $@
+
+# Small regression cases. Unweighted Argyris transfer stalls at high contrast.
+.PHONY: check
+check: drivers
+	@set -e; for e in $(ELEMENTS); do \
+	  $(STRESS) -e $$e -r 0 -aux exact -lmaxit 150; \
+	  $(STRESS) -e $$e -r 1 -m $(MESHES)/disk-inclusion.mesh \
+	    -ti 1e-6 -aux gmg -maxit 50 -lmaxit 0; \
+	  $(ELASTICITY) -e $$e -r 1 -m $(MESHES)/cantilever-test.mesh \
+	    -li 1e6 -tol 1e-10 -check; \
+	done

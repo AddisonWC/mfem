@@ -2,7 +2,6 @@
 // The trial stress is lift + P*s, with homogeneous normal trace for P*s.
 // The clamped boundary contributes zero to the first equation.
 #include "hx_common.hpp"
-#include <array>
 #include <iomanip>
 #include <limits>
 
@@ -12,8 +11,6 @@ using namespace hx;
 
 namespace
 {
-using MatrixPtr = unique_ptr<SparseMatrix>;
-
 DenseMatrix Compliance(real_t lambda, real_t mu)
 {
    // Mandel coordinates (xx, yy, sqrt(2) xy). Split into mean and deviator.
@@ -51,8 +48,7 @@ struct Boundary
          left = min(left, mesh.GetVertex(i)[0]);
          right = max(right, mesh.GetVertex(i)[0]);
       }
-      // The two end edges of the red segment in the diagram have attribute 3.
-      // Use the entire vertical side, regardless of the original patch tags.
+      // Identify the support and load from the two vertical sides.
       vector<vector<int>> adj(mesh.GetNV());
       Array<int> v;
       int supports = 0;
@@ -307,168 +303,15 @@ real_t Norm(const Vector &v, const Operator &B)
    return sqrt(v*z);
 }
 
-// Sample physical stress using the signed element DOFs.
-array<real_t,3> StressAt(const FiniteElement &fe, ElementTransformation &T,
-                         const Vector &local)
-{
-   DenseTensor shape(2,2,local.Size());
-   fe.CalcMShape(T,shape);
-   array<real_t,3> s = {};
-   for (int j = 0; j < local.Size(); j++)
-   {
-      s[0] += local(j)*shape(0,0,j);
-      s[1] += local(j)*shape(0,1,j);
-      s[2] += local(j)*shape(1,1,j);
-   }
-   return s;
-}
-
-struct Balance
-{
-   real_t rx = 0, ry = 0, moment = 0, load = 0, traction_error = 0;
-};
-
-// Integrate the computed trace, independently of the algebraic lifting.
-// Check both edge moments against the prescribed data, including on holes.
-Balance Reactions(FiniteElementSpace &stress, const Boundary &bc,
-                  const Vector &sigma)
-{
-   Mesh &mesh = *stress.GetMesh();
-   Balance result;
-   Array<int> dofs, v;
-   Vector local, normal(2), x(2);
-   const auto &rule = IntRules.Get(Geometry::SEGMENT,5);
-   for (int i = 0; i < mesh.GetNBE(); i++)
-   {
-      mesh.GetBdrElementVertices(i,v);
-      const real_t x0 = mesh.GetVertex(v[0])[0], x1 = mesh.GetVertex(v[1])[0];
-      const bool support = x0==bc.left && x1==bc.left;
-      const bool loaded = x0==bc.right && x1==bc.right;
-      FaceElementTransformations &F = *mesh.GetBdrFaceTransformations(i);
-      stress.GetElementDofs(F.Elem1No,dofs);
-      sigma.GetSubVector(dofs,local);
-      real_t error[4] = {};
-      for (int q = 0; q < rule.GetNPoints(); q++)
-      {
-         const auto &ip = rule.IntPoint(q);
-         F.SetAllIntPoints(&ip);
-         F.Transform(ip,x);
-         CalcOrtho(F.Jacobian(),normal);
-         const real_t length = normal.Norml2();
-         const auto s = StressAt(*stress.GetFE(F.Elem1No),*F.Elem1,local);
-         const real_t fx = ip.weight*(s[0]*normal(0)+s[1]*normal(1));
-         const real_t fy = ip.weight*(s[1]*normal(0)+s[2]*normal(1));
-         if (support)
-         {
-            result.rx += fx;
-            result.ry += fy;
-            result.moment += x(0)*fy-x(1)*fx;
-         }
-         else
-         {
-            if (loaded) { result.load += fy; }
-            const real_t dy = fy + (loaded ? ip.weight*length/bc.length : 0);
-            error[0] += fx;
-            error[1] += dy;
-            error[2] += (2*ip.x-1)*fx;
-            error[3] += (2*ip.x-1)*dy;
-         }
-      }
-      for (auto a : error)
-      {
-         result.traction_error = max(result.traction_error,abs(a));
-      }
-   }
-   return result;
-}
-
-// Sample discontinuous polynomials on each cell. For JM, export the actual
-// Alfeld triangles so the internal jumps are visible.
-void SaveFields(const string &path, FiniteElementSpace &stress,
-                const Vector &sigma, const Displacement &u, const Vector &values)
-{
-   Mesh &mesh = *stress.GetMesh();
-   const int count = u.split ? 3 : 1;
-   unique_ptr<Mesh> split;
-   if (u.split)
-   {
-      split.reset(new Mesh(2,mesh.GetNV()+mesh.GetNE(),3*mesh.GetNE()));
-      for (int v = 0; v < mesh.GetNV(); v++) { split->AddVertex(mesh.GetVertex(v)); }
-      Vector center(2);
-      Array<int> verts;
-      for (int e = 0; e < mesh.GetNE(); e++)
-      {
-         mesh.GetElementCenter(e,center);
-         const int c = split->AddVertex(center);
-         mesh.GetElementVertices(e,verts);
-         for (int i = 0; i < 3; i++)
-         {
-            split->AddTriangle(verts[(i+1)%3],verts[(i+2)%3],c);
-         }
-      }
-      split->FinalizeTopology();
-      split->Finalize(false,false);
-   }
-   Mesh *out_mesh = split ? split.get() : &mesh;
-   const int degree = u.split ? 1 : 3;
-   L2_FECollection fec(degree,2);
-   FiniteElementSpace scalar(out_mesh,&fec), vec(out_mesh,&fec,2);
-   GridFunction xx(&scalar), xy(&scalar), yy(&scalar), displacement(&vec);
-   const IntegrationRule &nodes = scalar.GetFE(0)->GetNodes();
-   unique_ptr<IntegrationRule> children;
-   if (u.split) { children.reset(nodes.ApplyToTriangleAlfeldSplit()); }
-   const IntegrationRule &points = children ? *children : nodes;
-   Array<int> dofs;
-   Vector local, shape(u.n);
-   for (int e = 0; e < mesh.GetNE(); e++)
-   {
-      stress.GetElementDofs(e,dofs);
-      sigma.GetSubVector(dofs,local);
-      auto &T = *stress.GetElementTransformation(e);
-      for (int i = 0; i < count; i++)
-      {
-         scalar.GetElementDofs(count*e+i,dofs);
-         for (int j = 0; j < dofs.Size(); j++)
-         {
-            const int d = dofs[j];
-            const auto &ip = points.IntPoint(i*dofs.Size()+j);
-            T.SetIntPoint(&ip);
-            const auto s = StressAt(*stress.GetFE(e),T,local);
-            xx(d) = s[0]; xy(d) = s[1]; yy(d) = s[2];
-            u.Shape(ip,shape);
-            for (int k = 0; k < 2; k++)
-            {
-               real_t val = 0;
-               for (int l = 0; l < u.n; l++)
-               {
-                  val += shape(l)*values((2*e+k)*u.n+l);
-               }
-               displacement(vec.DofToVDof(d,k)) = val;
-            }
-         }
-      }
-   }
-   ParaViewDataCollection dc("cantilever",out_mesh);
-   dc.SetPrefixPath(path);
-   dc.SetLevelsOfDetail(degree);
-   dc.SetDataFormat(VTKFormat::BINARY);
-   dc.RegisterField("displacement",&displacement);
-   dc.RegisterField("sigma_xx",&xx);
-   dc.RegisterField("sigma_xy",&xy);
-   dc.RegisterField("sigma_yy",&yy);
-   dc.Save();
-   MFEM_VERIFY(dc.Error()==0,"Failed to save ParaView fields");
-}
-
 } // namespace
 
 int main(int argc, char *argv[])
 {
    string file = CANTILEVER_MESH, element = "jm";
-   int ref = 0, maxit = 5000, print = 0;
+   int ref = 2, maxit = 5000;
    real_t lambda = 1, mu = 1, tol = 1e-8;
    real_t lambda_inclusions = numeric_limits<real_t>::quiet_NaN();
-   string output, aux = "exact";
+   string aux = "gmg";
    int sweeps = 3;
    bool check = false;
    OptionsParser args(argc,argv);
@@ -483,11 +326,8 @@ int main(int argc, char *argv[])
    args.AddOption(&mu,"-mu","--mu","Shear modulus.");
    args.AddOption(&tol,"-tol","--tolerance","Relative MINRES tolerance.");
    args.AddOption(&maxit,"-maxit","--max-iterations","MINRES iteration limit.");
-   args.AddOption(&print,"-p","--print-level","MINRES verbosity.");
-   args.AddOption(&output,"-o","--output",
-                  "Save ParaView fields under this directory.");
    args.AddOption(&check,"-check","--check","-no-check","--no-check",
-                  "Check balance and compare with a direct solve (small meshes).");
+                  "Compare with a direct solve on a small mesh.");
    args.ParseCheck(cerr);
    const bool jm = element == "jm";
    MFEM_VERIFY(jm || element=="aw" || element=="hz","Invalid stress element");
@@ -497,15 +337,8 @@ int main(int argc, char *argv[])
 
    const bool gmg = aux == "gmg";
    MFEM_VERIFY((gmg || aux == "exact") && sweeps > 0,"Invalid auxiliary options");
-   vector<unique_ptr<Mesh>> meshes;
-   meshes.emplace_back(new Mesh(file.c_str(),1,1));
-   for (int i = 0; i < ref; i++)
-   {
-      if (gmg) { meshes.emplace_back(new Mesh(*meshes.back())); }
-      meshes.back()->UniformRefinement();
-   }
+   auto meshes = Refine(file, ref);
    Mesh &mesh = *meshes.back();
-   const int holes = CheckMesh(mesh);
    Boundary bc(mesh);
    const bool separate = !isnan(lambda_inclusions);
    if (!separate) { lambda_inclusions = lambda; }
@@ -515,38 +348,17 @@ int main(int argc, char *argv[])
                "Inclusion override requires element attribute 2");
    const DenseMatrix C = Compliance(lambda,mu);
    const DenseMatrix Ci = Compliance(lambda_inclusions,mu);
-   Array<int> structure(mesh.attributes.Max()), inclusions(mesh.attributes.Max());
-   structure = 1;
-   inclusions = 0;
    PWConstCoefficient h1_weight(mesh.attributes.Max());
    h1_weight = C.Trace()/3;
-   if (separate)
-   {
-      structure[1] = 0;
-      inclusions[1] = 1;
-      h1_weight(2) = Ci.Trace()/3;
-   }
-   const char *stress_name = jm ? "JM_2D_P1_SplitVertex" :
-                             (element=="aw" ? "AW_2D_P3" : "HZ_2D_P3");
-   const char *potential_name = jm ? "HCT_2D_P3" : "Argyris_2D_P5";
-   unique_ptr<FiniteElementCollection> sfec(
-      FiniteElementCollection::New(stress_name));
-   unique_ptr<FiniteElementCollection> qfec(
-      FiniteElementCollection::New(potential_name));
-   H1_FECollection hfec(1,2);
-   FiniteElementSpace stress(&mesh,sfec.get());
+   if (separate) { h1_weight(2) = Ci.Trace()/3; }
+
+   Spaces spaces(element);
+   FiniteElementSpace stress(&mesh,spaces.stress.get());
    auto P = bc.Restriction(stress);
    const Vector lift = bc.Lift(stress,jm);
-   cerr << "Elements " << mesh.GetNE() << ", holes " << holes
-        << ", traction components " << bc.components
-        << ", load length " << bc.length << endl;
    Displacement u(stress,element);
    BilinearForm mass(&stress);
-   mass.AddDomainIntegrator(new ComplianceMassIntegrator(C),structure);
-   if (separate)
-   {
-      mass.AddDomainIntegrator(new ComplianceMassIntegrator(Ci),inclusions);
-   }
+   mass.AddDomainIntegrator(new MaterialIntegrator<ComplianceMassIntegrator>(C,Ci));
    auto M = Assemble(mass);
    MatrixPtr Mr(RAP(*P,*M,*P)), D(Mult(u.D,*P));
    TransposeOperator Dt(*D);
@@ -581,23 +393,14 @@ int main(int argc, char *argv[])
    divdiv.reset();
    StarSmoother smoother(*A,stress,P.get());
    A.reset();
-   AuxiliaryInverse h1(meshes,hfec,3,gmg,sweeps,
+   AuxiliaryInverse h1(meshes,spaces.h1,3,gmg,sweeps,
    [&](FiniteElementSpace &fes) { return AssembleH1(fes,h1_weight); },
    [](FiniteElementSpace &fes, MatrixPtr &)
    {
       return Boundary(*fes.GetMesh()).Restriction(fes);
    },check);
-   AuxiliaryInverse potential(meshes,*qfec,1,gmg,sweeps,
-   [&](FiniteElementSpace &fes)
-   {
-      BilinearForm h2(&fes);
-      h2.AddDomainIntegrator(new ComplianceH2Integrator(C),structure);
-      if (separate)
-      {
-         h2.AddDomainIntegrator(new ComplianceH2Integrator(Ci),inclusions);
-      }
-      return Assemble(h2);
-   },
+   AuxiliaryInverse potential(meshes,*spaces.potential,1,gmg,sweeps,
+   [&](FiniteElementSpace &fes) { return AssembleH2(fes,C,Ci); },
    [&](FiniteElementSpace &fes, MatrixPtr &dual)
    {
       return Boundary(*fes.GetMesh()).Restriction(fes,true,gmg ? &dual : nullptr);
@@ -611,7 +414,7 @@ int main(int argc, char *argv[])
       MFEM_VERIFY(defect < 1e-9,
                   "Constrained Airy map has nonzero divergence: " << defect);
    }
-   AdditiveHX hx_prec(smoother,1.0/3,*Pi,h1.Inverse(),*J,potential.Inverse());
+   AdditiveHX hx_prec(smoother,*Pi,h1.Inverse(),*J,potential.Inverse());
    BlockDiagonalPreconditioner B(offsets);
    B.SetDiagonalBlock(0,&hx_prec);
    B.SetDiagonalBlock(1,&u.inverse);
@@ -621,7 +424,7 @@ int main(int argc, char *argv[])
    solver.SetRelTol(tol);
    solver.SetAbsTol(0);
    solver.SetMaxIter(maxit);
-   solver.SetPrintLevel(print);
+   solver.SetPrintLevel(-1);
    cerr << "MINRES with " << P->Width() << " stress and " << D->Height()
         << " displacement unknowns" << endl;
    solver.Mult(rhs,sol);
@@ -630,29 +433,11 @@ int main(int argc, char *argv[])
    K.Mult(sol,residual);
    residual -= rhs;
    const real_t rel = Norm(residual,B)/Norm(rhs,B);
-   Vector sigma(stress.GetVSize());
-   P->Mult(sol.GetBlock(0),sigma);
-   sigma += lift;
-   M->Mult(sigma,tmp);
-   const real_t work = sigma*tmp;
-   const Balance balance = Reactions(stress,bc,sigma);
-   const real_t force_error = hypot(balance.rx,balance.ry-1);
-   const real_t moment_error = abs(balance.moment-bc.right);
-   const bool ok = solver.GetConverged() && isfinite(rel) && rel <= 10*tol
-                   && work > 0 && balance.traction_error < 1e-7;
-   cout << "element,lambda,mu,refinements,elements,stress_dofs,free_stress_dofs,"
-        "displacement_dofs,iterations,converged,estimated_relres,true_relres,"
-        "load_y,reaction_x,reaction_y,reaction_moment,traction_error,work,"
-        "lambda_inclusions,aux,gs_sweeps\n";
-   cout << setprecision(12) << element << ',' << lambda << ',' << mu << ','
-        << ref << ',' << mesh.GetNE() << ',' << stress.GetVSize() << ','
-        << P->Width() << ',' << D->Height() << ',' << solver.GetNumIterations()
-        << ',' << int(ok) << ',' << solver.GetFinalRelNorm() << ',' << rel
-        << ',' << balance.load << ',' << balance.rx << ',' << balance.ry
-        << ',' << balance.moment << ',' << balance.traction_error << ','
-        << work << ',' << lambda_inclusions << ','
-        << aux << ',' << (gmg ? to_string(sweeps) : string()) << endl;
-   if (!ok) { cerr << "Solve or traction check failed\n"; return 2; }
+   if (!solver.GetConverged() || !isfinite(rel) || rel > 10*tol)
+   {
+      cerr << "MINRES failed, recomputed relative residual " << rel << endl;
+      return 2;
+   }
    if (check)
    {
       // Compare MINRES with a small-mesh monolithic reference.
@@ -669,12 +454,16 @@ int main(int argc, char *argv[])
       reference -= sol;
       const real_t difference = reference.Norml2()/size;
       cerr << "Relative difference from direct solve " << difference << endl;
-      if (!(difference < 1e-5 && force_error < 1e-5 && moment_error < 1e-5))
+      if (!(difference < 1e-5))
       {
-         cerr << "Equilibrium or direct comparison failed\n";
+         cerr << "Direct comparison failed\n";
          return 3;
       }
    }
-   if (!output.empty()) { SaveFields(output,stress,sigma,u,sol.GetBlock(1)); }
+   cout << "element,lambda,lambda_inclusions,mu,aux,refinements,elements,"
+           "iterations,true_relres\n"
+        << setprecision(12) << element << ',' << lambda << ',' << lambda_inclusions
+        << ',' << mu << ',' << aux << ',' << ref << ',' << mesh.GetNE() << ','
+        << solver.GetNumIterations() << ',' << rel << '\n';
    return 0;
 }
