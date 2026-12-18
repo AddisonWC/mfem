@@ -153,3 +153,5 @@ the iteration limit is 5000 (`-maxit`). The driver returns a failure status
 on nonconvergence, an excessive recomputed residual or a failed load check.
 Use `-check` on small meshes to verify the div-div form, constrained Airy
 image, balance and agreement with a monolithic UMFPACK solve.
+
+The [three-level cantilever pilot](results/cantilever-three-level/README.md) uses a remeshed coarse grid and two uniform refinements.
